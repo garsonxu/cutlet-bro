@@ -182,11 +182,11 @@ test("真实快照：组内在办线、在跑数、分引擎金额和待决保�
   // 这是仓库历史夹具的验证，不代表11-17现场数据。
   const b = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(findExtensionRoot(), "src", "test", "fixtures", "desk-fold-1111.json.gz"))).toString());
   const expected = [
-    ["hog", "24 open · 5 running", "CC 134 sessions $741.96 · Codex 73 sessions $44.02 · own ≈$164.65", 0],
-    ["platform", "12 open · 1 running", "CC 155 sessions $179.34 · Codex 31 sessions $19.89 · own ≈$36.48", 0],
-    ["product", "3 open · 1 running", "CC 58 sessions $24.23 · Codex 2 sessions $1.31 · own ≈$1.82", 0],
-    ["site", "7 open · 2 running", "CC 30 sessions $124.83 · Codex 1 session $0.57 · own ≈$2.35", 0],
-    ["__direct", "19 open", "CC 659 sessions $157.10 · Codex 16 sessions $5.15 · own ≈$6.57", 3],
+    ["app", "24 open · 5 running", "CC 134 sessions $319.04 · Codex 73 sessions $18.93 · own ≈$70.80", 0],
+    ["platform", "12 open · 1 running", "CC 155 sessions $77.12 · Codex 31 sessions $8.55 · own ≈$15.69", 0],
+    ["product", "3 open · 1 running", "CC 58 sessions $10.42 · Codex 2 sessions $0.56 · own ≈$0.78", 0],
+    ["site", "7 open · 2 running", "CC 30 sessions $53.68 · Codex 1 session $0.24 · own ≈$1.01", 0],
+    ["__direct", "19 open", "CC 659 sessions $67.55 · Codex 16 sessions $2.21 · own ≈$2.83", 3],
   ] as const;
   const old = ctl.config.locale;
   ctl.config.locale = "en";

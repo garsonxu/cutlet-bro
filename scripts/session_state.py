@@ -1677,7 +1677,7 @@ def _save_json_dict(path: str, d: dict) -> bool:
 #
 # **20 不是为了赢，是给我们自己的写入量封顶。** 这个毛病的根子就是「我们写太多」
 # ；
-# 为了赢 `hog` 那一类再写 140 次，等于把自己定的罪原地复刻一遍。
+# 为了赢某一类再写 140 次，等于把自己定的罪原地复刻一遍。
 # 触顶之后**按设计认输**，把 `rename_lost` 亮在行上 —— 明确告诉用户「这个名字我守不住了」，
 # 比假装守得住诚实。
 #
@@ -3942,7 +3942,7 @@ def defend_rename(s: "SessionInfo", renames: dict) -> bool:
 
     曾经设计成「相等就清零」——那是死代码：追写之后下一轮必然相等 ⇒ 计数在 1↔0 之间摆动 ⇒
     永远到不了 `RENAME_DEFEND_MAX` ⇒ 上限与 `rename_lost` 都不会触发，
-    对 `hog` 那类（CLI 连 140 次不认）我们会无限跟写。
+    对某一类（CLI 连 140 次不认）我们会无限跟写。
 
     ## graft 之后台账键会对不上，所以要连 alt_project_dirs 一起找
 
@@ -4588,7 +4588,7 @@ GROUP_LINE_RE = re.compile(r"[ \t*_]*事务组[ \t*_]*[:：][ \t*_]*([a-z0-9][a-
 GROUP_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 WORK_GROUPS_DIR = "groups"
 # 工单：宿主应用接单程序开的棒，交接头部在 `归属：` 行之后多一行 `工单：<issue的URL>`。写入方是
-# 核心 `orch_ticket.py`（宿主应用网关的 `hog_gateway/intake.py` 调它出正文、落盘）；看板现在不读它，字面量由
+# 核心 `orch_ticket.py`（宿主应用网关的接单模块调它出正文、落盘）；看板现在不读它，字面量由
 # test_orch_ticket.py 对照。
 TICKET_LINE_RE = re.compile(r"[ \t*_]*工单[ \t*_]*[:：][ \t*_]*(https://\S+)")
 _PLAN_PATH_RE = re.compile(r"plans/(\d{3}[a-z]?)_[^\s/`'\")\]]*?\.md")   # plan文件名常带中文

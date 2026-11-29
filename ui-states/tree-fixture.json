@@ -79,7 +79,7 @@
       "report_path": "",
       "report_state": "",
       "report_status": "",
-      "orch_group": "hog",
+      "orch_group": "app",
       "ctx_tokens": 0,
       "state": "TAKEOVER",
       "cost_usd": 0.1,
@@ -98,7 +98,7 @@
       "report_path": "",
       "report_state": "",
       "report_status": "",
-      "orch_group": "hog",
+      "orch_group": "app",
       "ctx_tokens": 0,
       "state": "RUN",
       "cost_usd": 0.1,
@@ -117,10 +117,10 @@
       "pid": 0,
       "mtime": 1150.5,
       "first_user_ts": 1150,
-      "report_path": "/demo/report-hogline1.md",
+      "report_path": "/demo/report-appline1.md",
       "report_state": "read",
       "report_status": "等拍板",
-      "orch_group": "hog",
+      "orch_group": "app",
       "ctx_tokens": 0,
       "state": "TAKEOVER",
       "cost_usd": 0.1,
@@ -139,7 +139,7 @@
       "report_path": "",
       "report_state": "",
       "report_status": "",
-      "orch_group": "hog",
+      "orch_group": "app",
       "ctx_tokens": 0,
       "state": "RUN",
       "cost_usd": 0.1,
@@ -543,7 +543,7 @@
         "active": 1519.5,
         "group": "",
         "group_votes": {
-          "hog": 1,
+          "app": 1,
           "product": 1
         }
       },
@@ -698,7 +698,7 @@
           "state": "running",
           "ctx_tokens": 0,
           "rounds": 0,
-          "group": "hog"
+          "group": "app"
         },
         {
           "kind": "line",
@@ -724,7 +724,7 @@
           "state": "running",
           "ctx_tokens": 0,
           "rounds": 0,
-          "group": "hog"
+          "group": "app"
         },
         {
           "kind": "line",
@@ -785,7 +785,7 @@
           "work": "编排会话",
           "from": "d0510000-0000-4000-8000-000000000001",
           "former": false,
-          "report": "/demo/report-hogline1.md",
+          "report": "/demo/report-appline1.md",
           "report_state": "read",
           "report_status": "等拍板",
           "blocker": "",
@@ -799,7 +799,7 @@
           "state": "decide",
           "ctx_tokens": 0,
           "rounds": 0,
-          "group": "hog"
+          "group": "app"
         },
         {
           "kind": "line",
@@ -933,7 +933,7 @@
       "timers": [],
       "groups": [
         {
-          "slug": "hog",
+          "slug": "app",
           "name": "宿主应用",
           "status": "pilot",
           "lines": 3,

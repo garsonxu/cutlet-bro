@@ -121,7 +121,7 @@ test("归组的三种空值各自说清：并列、写了没有组文件的组�
   const rr = deskRows(render(fixture()));
   const tip = (pid: string) => rr.find((r) => r.lv === `orch:plan:${pid}`)!.title;
   assert.match(tip("plan 398"), /assigned to "社区harness" by the work group written on 2 of its lines/);
-  assert.match(tip("plan 399"), /the work groups written on its lines are tied \(hog 1, product 1\), so it stays under Desk direct/);
+  assert.match(tip("plan 399"), /the work groups written on its lines are tied \(app 1, product 1\), so it stays under Desk direct/);
   assert.match(tip("plan 400"), /the work group "ghost" written on its lines has no group file, so it stays under Desk direct/);
   assert.doesNotMatch(tip("plan 397"), /work group/, "没人写事务组：不多说");
   const old = fixture();
@@ -163,9 +163,9 @@ test("单独的线直接挂在组下，不加头行或特殊身份签", () => {
   const lone = find(rr, "检查窄面板中的长标题与worktree徽章");
   assert.equal(lone.lp, "orch:group:__direct");
   assert.equal(lane(lone), 1);
-  const hog = rr.filter((r) => r.lp === "orch:group:hog");
-  assert.ok(hog.some((r) => r.lk === "s"));
-  assert.ok(hog.every((r) => !/class="lane-label">lead</.test(r.h)));
+  const app = rr.filter((r) => r.lp === "orch:group:app");
+  assert.ok(app.some((r) => r.lk === "s"));
+  assert.ok(app.every((r) => !/class="lane-label">lead</.test(r.h)));
 });
 
 test("收起行：整个已了结的plan并成节点下一行（键按节点），展开后露出的会话 data-lp 是收起行所在容器，不是收起行", () => {

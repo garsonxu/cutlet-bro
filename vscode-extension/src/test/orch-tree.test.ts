@@ -55,10 +55,10 @@ test("动态组节点含空组、单线和多线三种形状，组节点与主�
   const product = rr.filter((r) => attr(r, "data-lp") === "orch:group:product");
   assert.equal(product.length, 1);
   assert.doesNotMatch(product[0], /class="lane-label">lead</);
-  const hog = rr.filter((r) => attr(r, "data-lp") === "orch:group:hog");
-  assert.ok(hog.length >= 3);
-  assert.ok(hog.every((r) => !/class="lane-label">lead</.test(r)));
-  assert.ok(hog.every((r) => attr(r, "style") === "--lane:1;--gut:1"));
+  const app = rr.filter((r) => attr(r, "data-lp") === "orch:group:app");
+  assert.ok(app.length >= 3);
+  assert.ok(app.every((r) => !/class="lane-label">lead</.test(r)));
+  assert.ok(app.every((r) => attr(r, "style") === "--lane:1;--gut:1"));
 });
 
 test("新增组内线保留组节点与全部成员，不附加身份说明或配置告警", () => {
@@ -105,7 +105,7 @@ test("总台只在抬头里：表里没有根行、分引擎汇总写在抬头�
 
 test("组内接力及其普通分支均不带特殊身份签", () => {
   const b = fixture();
-  const lead = b.work.orch_digest.lines.find((x: any) => x.group === "hog" && x.members.length > 1);
+  const lead = b.work.orch_digest.lines.find((x: any) => x.group === "app" && x.members.length > 1);
   const current = b.sessions.find((s: any) => s.session_id === lead.last);
   const child = { ...current, session_id: "group-child", title: "普通子任务", branch_of: current.session_id,
     chain_parent: current.session_id, first_user_ts: 1600, mtime: 1601 };
@@ -308,16 +308,16 @@ test("展开「其余N个」后那一行留在原位改成「收起」，点它�
 
 test("组内接力与普通线共用行序和一条收起行，较老接力不再固定首行", () => {
   const b = fixture();
-  const lead = b.work.orch_digest.lines.find((x: any) => x.group === "hog" && x.members.length > 1);
+  const lead = b.work.orch_digest.lines.find((x: any) => x.group === "app" && x.members.length > 1);
   const s = b.sessions.find((x: any) => x.session_id === lead.last);
   Object.assign(s, { first_user_ts: 1, mtime: 2 });
   const rr = rows(ext.renderTable(b));
-  const hog = rr.filter((r) => attr(r, "data-lp") === "orch:group:hog");
-  assert.ok(hog.length >= 3);
-  assert.notEqual(attr(hog[0], "data-sid"), s.session_id);
-  assert.ok(hog.some((r) => attr(r, "data-sid") === s.session_id));
-  assert.ok(hog.every((r) => !/class="lane-label">lead</.test(r)));
-  const rests = rr.filter((r) => /^rest:/.test(attr(r, "data-key") || "") && attr(r, "data-lp") === "orch:group:hog");
+  const app = rr.filter((r) => attr(r, "data-lp") === "orch:group:app");
+  assert.ok(app.length >= 3);
+  assert.notEqual(attr(app[0], "data-sid"), s.session_id);
+  assert.ok(app.some((r) => attr(r, "data-sid") === s.session_id));
+  assert.ok(app.every((r) => !/class="lane-label">lead</.test(r)));
+  const rests = rr.filter((r) => /^rest:/.test(attr(r, "data-key") || "") && attr(r, "data-lp") === "orch:group:app");
   assert.ok(rests.length <= 1, "同一个组里不并排出两行「其余N个」");
   assert.ok(!rr.some((r) => /^rest:lead:/.test(attr(r, "data-key") || "")));
 });
@@ -325,7 +325,7 @@ test("组内接力与普通线共用行序和一条收起行，较老接力不�
 test("旧摘要的身份字段不改变组行、成员行序或折叠", () => {
   const b = fixture();
   const expected = ext.renderTable(b);
-  const g = b.work.orch_digest.groups.find((x: any) => x.slug === "hog");
+  const g = b.work.orch_digest.groups.find((x: any) => x.slug === "app");
   const line = b.work.orch_digest.lines.find((x: any) => x.group === g.slug);
   line.leader_of = g.slug;
   for (const state of ["running", "idle", "decide", "bad_config", "unknown", "orch"]) {
@@ -342,12 +342,12 @@ test("组行与直管行的花费列写本节点的金额：单引擎合计、�
   };
   ctl.config.columns = ["ctx", "cost"];
   try {
-    assert.match(costCell("hog"), /<td class="num"><span class="lh-cost">\$0\.80<\/span><\/td>/, "宿主应用组：CC 6条 $0.80 写进花费列");
+    assert.match(costCell("app"), /<td class="num"><span class="lh-cost">\$0\.80<\/span><\/td>/, "宿主应用组：CC 6条 $0.80 写进花费列");
     assert.equal(costCell("__direct"), `<td class="num"></td>`, "直管是CC与Codex混合：花费列不合计，分段在行内");
     for (const s of b.sessions) delete s.cost_usd;
-    assert.equal(costCell("hog"), `<td class="num"></td>`, "一条金额都没有：不写$");
+    assert.equal(costCell("app"), `<td class="num"></td>`, "一条金额都没有：不写$");
     for (const s of b.sessions) s.cost_usd = 0;
-    assert.match(costCell("hog"), /\$0\.00/, "记录为0：写$0.00");
+    assert.match(costCell("app"), /\$0\.00/, "记录为0：写$0.00");
   } finally { ctl.config.columns = []; }
 });
 
@@ -358,7 +358,7 @@ test("窄屏只藏单引擎的行内金额（花费列有），混合的换成�
 
 test("组行上直接写这个组的金额，口径长说明只挂在金额数字自己的悬停上（0.51.1）", () => {
   const b = fixture();
-  const row = rows(ext.renderTable(b)).find((r) => attr(r, "data-ogrp") === "hog")!;
+  const row = rows(ext.renderTable(b)).find((r) => attr(r, "data-ogrp") === "app")!;
   const sum = /<span class="engine-summary" title="([^"]*)">([^<]*)<\/span>/.exec(row)!;
   assert.ok(sum, "组行有金额");
   assert.match(sum[2], /^(CC|Codex) \d+ sessions?/);

@@ -42,11 +42,11 @@ def test_init_root_建好两个目录且重跑无事(tmp_path):
 def test_init_root_读workRootEnv指的变量(tmp_path):
     root = tmp_path / "ctx"
     root.mkdir()
-    code, out, _ = _cli(tmp_path, "init-root", env={"HOG_CONTEXT_DIR": str(root)},
-                        config='{"version": 1, "workRootEnv": "HOG_CONTEXT_DIR"}')
+    code, out, _ = _cli(tmp_path, "init-root", env={"APP_CONTEXT_DIR": str(root)},
+                        config='{"version": 1, "workRootEnv": "APP_CONTEXT_DIR"}')
     assert code == 0 and out["root"] == str(root) and (root / "plans").is_dir()
-    code, out, _ = _cli(tmp_path, "init-root", config='{"version": 1, "workRootEnv": "HOG_CONTEXT_DIR"}')
-    assert code == 1 and "HOG_CONTEXT_DIR" in out["error"], "变量没设：说清是哪个变量，不退到别的根"
+    code, out, _ = _cli(tmp_path, "init-root", config='{"version": 1, "workRootEnv": "APP_CONTEXT_DIR"}')
+    assert code == 1 and "APP_CONTEXT_DIR" in out["error"], "变量没设：说清是哪个变量，不退到别的根"
 
 
 def test_init_root_不替调用方造根(tmp_path):
