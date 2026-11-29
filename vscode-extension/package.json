@@ -2,7 +2,7 @@
   "name": "cutlet-bro",
   "displayName": "%ext.displayName%",
   "description": "%ext.description%",
-  "version": "0.72.12",
+  "version": "0.72.13",
   "publisher": "cutletbro",
   "license": "MIT",
   "repository": {

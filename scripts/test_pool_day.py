@@ -152,6 +152,43 @@ def test_pool_day_形状_周占比取week_pace_缓存内同一天不重算(env, 
     assert sm.pool_day(t + DAY)["day_start"] == round(base + 2 * DAY), "跨天缓存作废"
 
 
+@pytest.mark.parametrize("source", ["request-id", "ledger"])
+def test_standby_requests_are_attributed_to_each_pool_in_pool_day(env, monkeypatch, source):
+    root, t = env["ledger"].parent, env["base"] + DAY + 600
+    policy = root / "routes.json"
+    doc = json.loads(policy.read_text())
+    primary = doc["routes"][0]
+    backups = [dict(primary, id=f"backup-{n}", scope="standby", pool_id=f"route:backup-{n}",
+                    weekly_budget_usd=200 * n, relay_config=f"relay-{n}.json") for n in (1, 2)]
+    doc.update(routes=[primary, *backups], balance={"overflow": [r["id"] for r in backups]})
+    policy.write_text(json.dumps(doc))
+    for n, route in enumerate(backups, 1):
+        (root / route["relay_config"]).write_text(json.dumps({"log": f"requests-{n}.jsonl"}))
+        log = [{"event": "started", "at": t - 300}]
+        if source == "request-id":
+            log.append({"at": t - 100, "request-id": f"request-{n}"})
+        (root / f"requests-{n}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log))
+        _write(env["proj"], f"session-{n}", _rec(f"request-{n}", t - 100, tokens=n * 1_000_000))
+        if source == "ledger":
+            MR.record(f"session-{n}", route, now=t - 200)
+    # 没登记、relay日志也没有的会话：standby不按会话集合捕获别的会话，记账号池，不落未归属
+    _write(env["proj"], "session-unregistered", _rec("missing", t - 100, tokens=3_000_000))
+    est = sm.estimate_week_usage(None)
+    assert est["tokens"] == 3_000_000 and est["unattributed"]["cost_usd"] == 0, "备选池请求不落账号池或未归属"
+    assert set(est["route_pools"]) == {r["pool_id"] for r in backups}
+    snap = {"week_pct": 99, "week_cost_usd": 1980, "budget_usd": 2000, "pool": "eu-central-1",
+            "estimated": True, "est_route_pools": est["route_pools"]}
+    monkeypatch.setattr(sm, "_billing_call", lambda *a: None)
+    pace = sm.week_pace(now=t, snapshot=snap, peers=lambda *a: (None, ""))
+    monkeypatch.setattr(sm, "week_pace", lambda **kw: pace)
+    out = sm.pool_day(t)
+    assert out["pools"]["account"]["day_usd"] > 0, "未登记会话仍多报账号池"
+    for n, route in enumerate(backups, 1):
+        got = out["pools"][route["pool_id"]]
+        assert got["day_usd"] == est["route_pools"][route["pool_id"]]["cost_usd"] > 0
+        assert got["budget_usd"] == 200 * n and got["week_pct"] is not None
+
+
 def test_pool_day_周窗刚切换时周占比记None_不拿上周末的旧数判满(env, monkeypatch):
     base = env["base"]
     stale = {"week_pct": 97.0, "budget_usd": 2000.0,
