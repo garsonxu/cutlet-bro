@@ -1,0 +1,57 @@
+.vscode/**
+src/**
+# 测试与夹具不进发布物。**这一条不能省**：main 指向 out/，所以 out/ 整体是要打包的，
+# 而 out/test/ 会把测试代码（以及夹具里的任何路径/字符串）发给所有用户。
+out/test/**
+out/test-host/**
+.vscode-test/**
+# Python 侧同理，理由与上面那条完全一样，只是入口不同：`scripts/` 是 `npm run
+# sync-scripts`（`cp ../scripts/*.py scripts/`）整目录拷来的，源目录里一旦出现
+# `test_*.py` 就会被连带打进 vsix（加的 test_session_title.py 实测进了包，
+# 17 → 18 个文件）。运行期只用得到 session_board / session_state / system_metrics
+# 那几支，测试是纯粹的搭车重量。
+# ⚠️ 只排打包、**不排同步**：两份 `scripts/` 仍须逐字节一致（cutlet-bro-test 那道闸），
+# 所以别去动 sync-scripts 的 glob，两者管的是不同的事。
+scripts/test_*.py
+# pytest 的目录级夹具（把会写盘的基准常量关进 tmp）。**它不匹配上面那条 `test_*.py`**
+# —— 纯测试设施，随包发布没有任何意义，而且名字里没有 `test_` 正是它最容易被漏掉的地方。
+# ⚠️ 同样是只排打包、**不排同步**，两份 scripts/ 仍须逐字节一致。
+scripts/conftest.py
+# 内核自测。
+# 它不匹配上面那条 `test_*.py`，
+# 但性质完全相同 —— 测试不进发布物。⚠️ 同样是**只排打包、不排同步**。
+# 代价写明：装机后的副本跑 `--selftest` 会 ImportError（`session_board.py` 是在
+# `_selftest()` **函数体内**才 import 它的，所以 `--json` 等正常路径一律不受影响）。
+# 扩展从不调 `--selftest`（实扫 src/ 零命中），开发与 CI 跑的都是源目录那份。
+scripts/eeg_selftest.py
+# 同理：K 的重标定工具是**人跑的诊断脚本**（读 8 周 transcript 反推撞墙点），运行期
+# 一次都不会被调到。用法写在 demos/cutlet-bro/README.md，面向 clone 了 宿主仓库 的人 ——
+# 打包进来也没人找得到它（进 vsix 的是 vscode-extension/README.md，那份不提 K）。
+# ⚠️ 同上：只排打包、**不排同步**，两份 scripts/ 仍须逐字节一致。
+scripts/calibrate_cost_k.py
+# 同理：statusLine 探针由**用户在 settings 里挂给 Claude Code 自己跑**，扩展运行期
+# 一次都不会调到它（实扫 src/ 零命中）。用法写在它自己的 docstring 里。
+# ⚠️ 同上：只排打包、**不排同步**，两份 scripts/ 仍须逐字节一致。
+scripts/statusline_probe.py
+# status-bridge 的服务端：跑在**容器里**的 HTTP 服务（`status_bridge.sh` 起它，
+# 再由反向 SSH 隧道把端口送到本机）。扩展运行期一次都不会调到它 —— 扩展是
+# 消费者、且走的是隧道那一侧，进 vsix 纯属搭车重量。
+# ⚠️ 同上：只排打包、**不排同步**，两份 scripts/ 仍须逐字节一致。
+scripts/status_server.py
+# 出境契约 `session_wire.py`。它定义「哪些字段可以离开这台机器」，由 Python 侧的
+# 消费者（`--json-full` 的取数链，以及上面那支 `status_server.py`）import；
+# **扩展运行期一次都不会调到它**：判据是扫 `src/*.ts` 里出现的 `.py` 字面量
+# （`src/**` 已被本文件第 2 行排掉，随包物是 `out/`，两者同源），这个名字零命中。
+# ⚠️ 别在这里抄一份「随包会用到哪几支」的清单 —— 初版抄了，实扫是十支写了五支，
+# 而那句话一个字都不承重：承重的是「这一支零命中」。
+# ⚠️ 同上：只排打包、**不排同步**，两份 scripts/ 仍须逐字节一致。
+scripts/session_wire.py
+# 只在本地跑测试前清 out/ 用，运行期用不到。
+clean-out.mjs
+node_modules/**
+tsconfig.json
+*.vsix
+.gitignore
+**/*.map
+**/__pycache__/**
+**/*.pyc

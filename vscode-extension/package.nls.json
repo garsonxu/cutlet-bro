@@ -1,0 +1,22 @@
+{
+  "ext.displayName": "Cutlet Bro",
+  "ext.description": "Multi-session dashboard for Claude Code — like a cook tending a whole row of cutlets at once, it keeps an eye on all your Claude sessions. See at a glance which session needs you, plus per-session memory/CPU, branch, and activity. Wraps session_board.py, zero tokens.",
+  "cmd.open": "Cutlet Bro: Open board",
+  "cmd.refresh": "Cutlet Bro: Refresh now",
+  "view.title": "Cutlet Bro",
+  "cmd.openCollab": "Cutlet Bro: Open Agent Trace",
+  "cmd.backToMain": "Cutlet Bro: Back to board",
+  "cmd.collabFollowCurrent": "Cutlet Bro: Follow current session",
+  "cmd.markRead": "Mark as read",
+  "cmd.markUnread": "Mark as unread",
+  "cmd.copySessionId": "Copy session ID",
+  "view.collabTitle": "Agent Trace",
+  "act.collab": "Open Agent Trace for this session",
+  "cmd.fixPermHook": "Cutlet Bro: Fix permission-detection hook",
+  "cmd.migrateEnv": "Cutlet Bro: Move this Ona environment to a new container",
+  "cmd.renewPat": "Cutlet Bro: Open the Ona personal access tokens page",
+  "cmd.setOrch": "Set as orchestrator",
+  "cmd.claimPlan": "Move to plan…",
+  "cmd.showSessionGraph": "Show in Session Graph",
+  "config.budgetUsd.description": "[Estimates only] Your verified weekly limit in USD, used as the budget denominator. 0 uses the limit supplied by billing. When no billed limit is available, the board shows spending and Weekly limit unknown; the fallback is not used for percentages, balances or budget warnings. Your limit depends on your assigned tier. When a real bill is available, its limit takes precedence. Equivalent to CUTLET_BUDGET_USD."
+}

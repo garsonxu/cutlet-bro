@@ -1,0 +1,8 @@
+node_modules/
+out/
+*.vsix
+*.tsbuildinfo
+__pycache__/
+.pytest_cache/
+# 打包时由 npm run sync-scripts 从 ../scripts 拷来
+vscode-extension/scripts/

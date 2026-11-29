@@ -1,0 +1,374 @@
+{
+  "name": "cutlet-bro",
+  "displayName": "%ext.displayName%",
+  "description": "%ext.description%",
+  "version": "0.72.12",
+  "publisher": "cutletbro",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/garsonxu/cutlet-bro.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "cutletBro.open",
+        "title": "%cmd.open%"
+      },
+      {
+        "command": "cutletBro.refresh",
+        "title": "%cmd.refresh%"
+      },
+      {
+        "command": "cutletBro.openCollab",
+        "title": "%cmd.openCollab%"
+      },
+      {
+        "command": "cutletBro.backToMain",
+        "title": "%cmd.backToMain%",
+        "icon": "$(arrow-left)"
+      },
+      {
+        "command": "cutletBro.collabFollowCurrent",
+        "title": "%cmd.collabFollowCurrent%",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "cutletBro.copySessionId",
+        "title": "%cmd.copySessionId%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "cutletBro.markRead",
+        "title": "%cmd.markRead%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "cutletBro.markUnread",
+        "title": "%cmd.markUnread%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "cutletBro.setOrch",
+        "title": "%cmd.setOrch%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "cutletBro.claimPlan",
+        "title": "%cmd.claimPlan%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "cutletBro.showSessionGraph",
+        "title": "%cmd.showSessionGraph%",
+        "category": "%ext.displayName%",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "cutletBro.fixPermHook",
+        "title": "%cmd.fixPermHook%"
+      },
+      {
+        "command": "cutletBro.migrateEnv",
+        "title": "%cmd.migrateEnv%"
+      },
+      {
+        "command": "cutletBro.renewPat",
+        "title": "%cmd.renewPat%"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "cutletBro.backToMain",
+          "when": "view == cutletBro.collab",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cutletBro.collabFollowCurrent",
+          "when": "view == cutletBro.collab",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "cutletBro.copySessionId",
+          "when": "false"
+        },
+        {
+          "command": "cutletBro.markRead",
+          "when": "false"
+        },
+        {
+          "command": "cutletBro.markUnread",
+          "when": "false"
+        },
+        {
+          "command": "cutletBro.setOrch",
+          "when": "false"
+        },
+        {
+          "command": "cutletBro.claimPlan",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "cutletBro.copySessionId",
+          "when": "webviewId == 'cutletBro.view' && webviewSection == 'session'"
+        },
+        {
+          "command": "cutletBro.markRead",
+          "when": "webviewId == 'cutletBro.view' && webviewSection == 'session' && cutletLocal && cutletUnread"
+        },
+        {
+          "command": "cutletBro.markUnread",
+          "when": "webviewId == 'cutletBro.view' && webviewSection == 'session' && cutletLocal && !cutletUnread && !cutletAgent"
+        },
+        {
+          "command": "cutletBro.setOrch",
+          "when": "webviewId == 'cutletBro.view' && webviewSection == 'session' && cutletLocal && cutletBro.claimEnabled",
+          "group": "work@1"
+        },
+        {
+          "command": "cutletBro.claimPlan",
+          "when": "webviewId == 'cutletBro.view' && webviewSection == 'session' && cutletLocal && cutletBro.claimEnabled",
+          "group": "work@2"
+        },
+        {
+          "command": "cutletBro.showSessionGraph",
+          "when": "webviewId == 'cutletBro.view' && webviewSection == 'session' && cutletLocal",
+          "group": "graph@1"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "cutletBroPanel",
+          "title": "%view.title%",
+          "icon": "$(pulse)"
+        },
+        {
+          "id": "agentTracePanel",
+          "title": "%view.collabTitle%",
+          "icon": "$(type-hierarchy)"
+        }
+      ]
+    },
+    "views": {
+      "cutletBroPanel": [
+        {
+          "id": "cutletBro.view",
+          "type": "webview",
+          "name": "%view.title%"
+        }
+      ],
+      "agentTracePanel": [
+        {
+          "id": "cutletBro.collab",
+          "type": "webview",
+          "name": "%view.collabTitle%",
+          "when": "cutletBro.hasCollab"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Cutlet Bro",
+      "properties": {
+        "cutletBro.scriptPath": {
+          "type": "string",
+          "default": "",
+          "description": "session_board.py 绝对路径。留空则用扩展自带的脚本副本（随 .vsix 打包）。想用源码仓里的版本可在此覆盖。指向扩展安装目录下、已被升级删掉的旧版脚本时自动改用自带副本。适配配置 cutlet-bro.config.json 读这个脚本同目录的那份（设了环境变量 CUTLET_BRO_CONFIG 就读它）。"
+        },
+        "cutletBro.refreshSeconds": {
+          "type": "number",
+          "default": 5,
+          "description": "窗口在前台、或看板与会话图可见时的自动刷新间隔（秒）。窗口失焦且两者都不可见时至少30秒一次，获焦或看板变可见时立刻补刷。"
+        },
+        "cutletBro.locale": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "zh",
+            "en"
+          ],
+          "default": "auto",
+          "description": "看板语言：auto（跟随 VSCode 界面语言）/ zh（强制中文）/ en（强制英文）。界面是英文但想要中文看板时设 zh。"
+        },
+        "cutletBro.autoReveal": {
+          "type": "boolean",
+          "default": true,
+          "description": "切到某个会话的标签页时，看板自动把那一行滚进视野并闪一下（0.20.0）。指针在看板上、搜索框有焦点、2秒内滚过列表，时不滚。"
+        },
+        "cutletBro.colorScheme": {
+          "type": "string",
+          "enum": [
+            "official",
+            "trafficLight"
+          ],
+          "enumDescriptions": [
+            "与官方 Claude Code 扩展一致：运行绿、等你蓝、跑完未读橙、停着灰。",
+            "红绿灯：黄 = 在跑，绿 = 跑完了（亮 = 你还没看，暗 = 看过了），红 = 要你介入（等授权、提问框开着、已中断、疑似卡住）。"
+          ],
+          "default": "official",
+          "description": "看板、会话图与「待接手」的状态配色（0.39.0）。默认 official，和官方侧边栏对得上；想一眼分出「要我管的」可以换 trafficLight。改了下一帧就生效，不用重开面板。"
+        },
+        "cutletBro.harnessAvatars": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "propertyNames": {
+            "enum": [
+              "claude-code",
+              "codex",
+              "dsh"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "markdownDescription": "会话行旁显示的harness形象（0.71.0），按harness指一个本机已装的桌宠目录（Codex桌宠格式：目录里有 `pet.json` 或 `avatar.json` 加一张精灵图），例如 `{\"claude-code\": \"~/.codex/pets/my-pet\"}`。没设时Codex行用你在Codex里选的桌宠（`~/.codex/config.toml` 的 `[tui] pet`），其余不显示。写了就只认这个目录，坏了不换别的。路径写绝对路径或 `~/`。图只读本机，不联网。只能在 settings.json 里改；在Ona等远程窗口里要写进远程设置（命令 Preferences: Open Remote Settings (JSON)），写在本机用户设置里不生效。改了目录要 Reload Window。"
+        },
+        "cutletBro.window": {
+          "type": "number",
+          "default": 0,
+          "description": "活跃窗口（分钟），0=不限时间窗看全部历史会话；1440=只看最近 24h。"
+        },
+        "cutletBro.top": {
+          "type": "number",
+          "default": 500,
+          "minimum": 0,
+          "description": "最多取 N 个会话（按最后活动时间从新到旧），0 = 不封顶。有扫描缓存时全取一百多个约 1.5s；缓存冷的时候（刚装上、缓存版本刚升）要扫上十几二十秒，会分两三拍加载完。远端（Ona 环境）你没设过这一项时取 60，设过就跟随，最多 500。"
+        },
+        "cutletBro.foldInactiveDays": {
+          "type": "number",
+          "default": 14,
+          "minimum": 0,
+          "description": "超过这么多天没有新消息、你没点过 ✓ 或 ⏸、也哪都没开着的未分组会话，自动收进默认折叠的「久未动」段（同官方侧边栏的 Archived，默认也是 14 天）。只是收起来，文件不动。0 = 关掉这一段。"
+        },
+        "cutletBro.staleDays": {
+          "type": "number",
+          "default": 60,
+          "description": "批量归档的“古老”阈值（天）——【你亲手点过 ✓ 结束】的会话这么久没活动后可被归档到 .trash（可恢复）。越大越保守。"
+        },
+        "cutletBro.staleDaysMachine": {
+          "type": "number",
+          "default": 90,
+          "description": "批量归档的“古老”阈值（天）——【机器判定已结束】（进程没了 + 超长静默，你从没表过态）的会话走这条更保守的线。归档弹窗里单列一栏，默认不清，要显式点“两栏都归档”才会动它。"
+        },
+        "cutletBro.archiveHeadlessDays": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 0,
+          "description": "「无头」组里别的会话用claude -p开的测试会话、SDK调用，超过这么多天没动就自动移到~/.claude/projects/.trash/（可恢复），每天最多一次，移完弹通知可一键撤销。有交接痕迹、不止一条提示、记录超过1 MB、未读、开着、进程还在或2分钟内写过记录的不碰；撤销过的以后不再碰；拖进任意分组也不碰。0 = 关掉。"
+        },
+        "cutletBro.columns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "branch",
+              "project",
+              "uuid",
+              "mem",
+              "cpu",
+              "total",
+              "ctx",
+              "cost",
+              "ago"
+            ]
+          },
+          "default": [
+            "ctx",
+            "cost"
+          ],
+          "description": "显示哪些可选列（只有 state/title 恒显）。branch=分支、project=项目、uuid=会话 UUID（短 8 位，悬浮看全量、点击复制）、mem=内存、cpu=CPU、total=累计 token、ctx=上下文占用%、cost=本会话本周花费（目录价估算，非账单价）、ago=活动时间。默认只开 ctx 与 cost，其余按需勾回；也可用看板右上角「列」按钮直接勾选。自动隐藏叠加在其上：branch/project 全表同值时仍隐，mem/cpu 全是终止态会话时仍隐；uuid 条条不同，不做自动隐藏。"
+        },
+        "cutletBro.agentTracePath": {
+          "type": "string",
+          "default": "",
+          "description": "会话内协作树用的 agent_trace.py 绝对路径（源码仓里的 demos/agent-trace/agent_trace.py）。留空则在工作区里自动探测。**刻意不随 .vsix 打包副本**——agent-trace 是独立 SSOT，打包副本会造成双写且必然滞后。"
+        },
+        "cutletBro.collabRefreshSeconds": {
+          "type": "number",
+          "default": 2,
+          "description": "协作树刷新间隔（秒）。它只扫当前一个会话（实测端到端约 0.1s），故可比主看板更勤。"
+        },
+        "cutletBro.collabAutoReveal": {
+          "type": "boolean",
+          "default": true,
+          "description": "检测到新 agent 被扇出时自动展开协作树。**不夺焦点**（你正在敲字时不会被打断），面板隐藏时才展开。"
+        },
+        "cutletBro.contextWindowTokens": {
+          "type": "number",
+          "default": 1000000,
+          "description": "ctx 列算百分比用的上下文窗口大小（token）。默认 1000000（opus-4-8[1m]）。用 200k 上下文模型的把它改成 200000，百分比才准。"
+        },
+        "cutletBro.costK": {
+          "type": "number",
+          "default": 0,
+          "description": "【仅估算态】本机扫描到的目录价 → 网关账单的校准系数 K。0 = 用账单插件给的默认值（带测量日期）；没有账单插件时 K=1。只在预算条走【估算】时生效——没有可用的账单来源，或账单来源取数失败；能拿到真账单时这个值不参与。K 乘在不计1小时缓存写入的目录价上（网关不对它计费，0.31.0起）。⚠️ 插件给的默认值标定自某一台机器的周预算撞墙点，换机器没量过；要量自己的就跑源仓里的标定脚本（不随扩展发布，跑法见README「已知限制」）。等价于命令行的 CUTLET_COST_K。"
+        },
+        "cutletBro.budgetUsd": {
+          "type": "number",
+          "default": 0,
+          "description": "%config.budgetUsd.description%"
+        },
+        "cutletBro.weekTz": {
+          "type": "string",
+          "default": "",
+          "description": "按哪个时区算“本周一 00:00”（这一项只在估算态生效），填 IANA 名（如 Asia/Shanghai）。空 = 跟随本机时区。注意：这个口径要对齐【账单侧】而不是本机：容器常年 UTC 而账单按人所在时区结算，差 8 小时掐掉的正是周初那段，实测能吃掉本周 8% 的花费。填错的名字会静默回落本机时区，顶栏 tooltip 标的始终是实际生效的那个。等价于命令行的 CUTLET_WEEK_TZ。Ona 环境到期日（顶栏右上角那行字）也按这个时区显示日期，这一项不限估算态。"
+        },
+        "cutletBro.autoHealHooks": {
+          "type": "boolean",
+          "default": true,
+          "description": "点过一次「一键修复」之后，发现 Notification hook 的注册又被冲掉就自动补回来。有的平台（比如Ona）每次登录会整份重写 ~/.claude/settings.json，不自愈的话每次被冲掉都得重点一遍。关掉则只提示、不写文件。"
+        },
+        "cutletBro.remoteEnvironments": {
+          "type": "boolean",
+          "default": false,
+          "description": "把云端 Ona 环境的会话也并进看板：来自同一个环境的会话收进一个「ONA-<环境名>」组，排在你自建的组与「未分组」之间，每行左侧另有 3px 颜色竖杠区分环境。最多纳入 2 个 Ona 环境（加本机共三个），超出的在「输出 → 鸡排哥 · 多环境」里留痕。远端行是只读的：点不开、没有勾选框和行内动作。⚠️ 默认关：开启后本机会用你已登录的 ona CLI 周期性取远端会话，远端会话标题含原始 prompt 片段。在 Ona 容器内运行时本项恒不生效（容器凭据作用域不可预测）。"
+        },
+        "cutletBro.devMode": {
+          "type": "boolean",
+          "default": false,
+          "description": "开发态。仅供验收「已知必红」用：启用后才会读取 CUTLET_REMOTE_FAKE_ENVID / CUTLET_REMOTE_FAKE_JSON / CUTLET_REMOTE_LOG_SCRUB 三个注入口。日常别开。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "contracts:check": "python3 ../scripts/gen_contract.py --check",
+    "sync-scripts": "mkdir -p scripts/contracts && cp ../scripts/*.py scripts/ && cp ../scripts/contracts/*.json scripts/contracts/",
+    "sync-codicons": "mkdir -p media && cp node_modules/@vscode/codicons/dist/codicon.css node_modules/@vscode/codicons/dist/codicon.ttf media/",
+    "vscode:prepublish": "npm run sync-scripts && npm run sync-codicons && npm run compile",
+    "compile": "tsc -p ./",
+    "clean": "node ./clean-out.mjs",
+    "test": "npm run sync-scripts && npm run clean && npm run compile && node --test out/test/*.test.js",
+    "test:host": "npm run compile && node out/test-host/runTest.js",
+    "watch": "tsc -watch -p ./",
+    "package": "npx @vscode/vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/codicons": "^0.0.45",
+    "@vscode/test-electron": "3.1.0",
+    "typescript": "^5.4.0"
+  },
+  "bugs": {
+    "url": "https://github.com/garsonxu/cutlet-bro/issues"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Claude Notify",
+  "version": "0.1.0",
+  "description": "Shows Claude Code alerts from your Ona container as system notifications, without keeping a tab open.",
+  "minimum_chrome_version": "120",
+  "permissions": ["notifications", "alarms", "storage"],
+  "host_permissions": ["http://localhost/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Claude Notify: click to send a test notification" },
+  "icons": { "16": "icon16.png", "48": "icon48.png", "128": "icon128.png" }
+}
