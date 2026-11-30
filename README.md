@@ -1,86 +1,92 @@
-# 鸡排哥Cutlet Bro
+# Cutlet Bro
 
-[English](README.en.md)
+[简体中文](README.zh-CN.md)
 
-同时开着好几个Claude Code会话时，鸡排哥在VS Code里给你一块看板：哪个会话在跑、哪个在等你授权或回答、哪个跑完了你还没看、哪个卡住了，一眼看清，点一下跳过去。像一个人守着一排油锅，哪块炸好了先翻哪块。
+Cutlet Bro is a VS Code extension for people who run several Claude Code sessions at the same time. It puts every session on one board and shows which ones are running, which are waiting for you to answer a permission prompt or a question, which have finished since you last looked, and which look stuck. Clicking a session switches to it. The name comes from a street cook who tends a whole row of cutlets in hot oil and turns whichever one is ready first.
 
-![看板](docs/img/board.png)
+![The Cutlet Bro board](docs/img/board.png)
 
-## 能做什么
+## Features
 
-- **状态栏一行汇总**：等你处理的、在跑的各有几个，点开是完整看板。
-- **会话表**：每个会话的状态、标题、内存、CPU、上下文占用、花费估算、最近活动；该你动手的排在前面，点行跳到对应会话。
-- **分组与归档**：把会话归进分组、标为结束、置顶；长时间不动的自动折叠，一次性的无头会话默认收起。
-- **会话图**：交接、派出的子会话、接手关系画成一张图，看一条线从哪来、走到哪。
-- **全文检索你说过的话**：在全部历史会话里搜标题、项目和你发过的消息。
-- **花费估算**：按本机transcript里的token数与官方价目表估算，不联网、不设预算；需要接真实账单时可以写一个账单插件（见下方「适配配置」）。
-- **终端版**：不用VS Code也能看，`python3 scripts/session_board.py --watch`。
+- **Status bar summary**: the status bar shows how many sessions need you and how many are running. Click it to open the full board.
+- **Session table**: each row shows the session's state, title, memory, CPU, context window usage, estimated cost and last activity. Sessions that need you sort to the top. Click a row to switch to that session.
+- **Groups and archiving**: you can put sessions into groups, mark them done and pin them. Sessions that have been inactive for a long time fold away, and headless sessions (started through the Agent SDK or with `claude -p`) are collapsed by default.
+- **Session graph**: handoffs, sessions started by another session, and takeovers are drawn as a graph, so you can follow a line of work from its first session to its last.
+- **Search your own messages**: full-text search over session titles, project names and the messages you sent, across all past sessions.
+- **Cost estimate**: Cutlet Bro multiplies the token counts in local transcripts by Anthropic's published API prices. It needs no network access and sets no budget. To show real billing data instead, write a billing plugin (see [Configuration](#configuration)).
+- **Terminal board**: without VS Code, run `python3 scripts/session_board.py --watch`.
 
-![会话图](docs/img/graph.png)
+![The session graph](docs/img/graph.png)
 
-## 怎么装
+## Requirements
 
-需要VS Code 1.90以上、Python 3.10以上（`python3` 在PATH里），以及在用的Claude Code（扩展读它写在 `~/.claude/` 下的本地文件）。
+- VS Code 1.90 or later.
+- Python 3.10 or later, available as `python3` on `PATH`.
+- Claude Code. The extension reads the local files that Claude Code writes under `~/.claude/`.
 
-1. 从本仓库的Releases下载 `cutlet-bro-<版本>.vsix`。
-2. 安装：
+## Install
+
+1. Download `cutlet-bro-<version>.vsix` from the [Releases](https://github.com/garsonxu/cutlet-bro/releases) page.
+2. Install it from a terminal:
 
    ```bash
-   code --install-extension cutlet-bro-<版本>.vsix
+   code --install-extension cutlet-bro-<version>.vsix
    ```
 
-3. 在VS Code里执行 `Developer: Reload Window`，右下角状态栏出现鸡排哥的计数，点开就是看板。
+   You can also open the Extensions view in VS Code, click **Views and More Actions** (`...`) and choose **Install from VSIX...**.
 
-在远程容器、WSL里用时，装到远程那一侧（VS Code会提示装在哪）。
+3. Run **Developer: Reload Window** from the Command Palette. Cutlet Bro's counters appear in the status bar. Click them to open the board.
 
-## 在Mac本机使用
+If you use VS Code with a remote environment (Dev Containers, WSL or Remote - SSH), install the extension in the remote environment, where Claude Code runs.
 
-1. **Python**：需要3.10以上。macOS自带的 `/usr/bin/python3` 是3.9，用 `brew install python` 装新版，在终端里确认 `python3 --version` 报3.10以上。扩展激活时会检查版本，低于3.10时，同一个Python版本只提示一次。
-2. **`code` 命令**：命令行安装扩展要用它。在VS Code命令面板执行 `Shell Command: Install 'code' command in PATH` 把它放进PATH；没放时可直接用 `/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code`。
-3. **安装扩展**：从Releases下载vsix，执行 `code --install-extension cutlet-bro-<版本>.vsix`（也可在扩展视图的「…」菜单选「从VSIX安装」），再执行 `Developer: Reload Window`。扩展装进 `~/.vscode/extensions`，不需要窗口或IPC socket。
-4. **读数口径**：macOS没有 `/proc`。顶栏CPU用 `ps -o time=` 两次采样的差，内存读 `ps` 的RSS；Claude Code的会话注册表（`~/.claude/sessions/<pid>.json`）也经 `ps` 校验进程。`ps` 跑不了时整份注册表被跳过，删除保护退回按transcript新鲜度判断。
+## Using it on macOS
 
-## 数据与隐私
+1. **Python**: Cutlet Bro needs Python 3.10 or later. The `/usr/bin/python3` that ships with macOS is 3.9. Install a newer one with `brew install python`, then check that `python3 --version` in a terminal reports 3.10 or later. The extension checks the version when it activates and, for a version below 3.10, shows a warning once per Python version.
+2. **The `code` command**: installing from the command line needs it. Run **Shell Command: Install 'code' command in PATH** from the Command Palette. Without it, call `/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code` directly.
+3. **Install the extension**: download the vsix from Releases, run `code --install-extension cutlet-bro-<version>.vsix` (or use **Install from VSIX...** in the Extensions view), then run **Developer: Reload Window**. The `code --install-extension` command works without an open VS Code window and installs the extension into `~/.vscode/extensions`.
+4. **How CPU and memory are measured**: macOS has no `/proc`. The CPU figure in the top bar is the difference between two `ps -o time=` samples, and memory is the resident set size reported by `ps`. Cutlet Bro also uses `ps` to check that the processes listed in Claude Code's session registry (`~/.claude/sessions/<pid>.json`) are still alive. If `ps` cannot run, Cutlet Bro ignores the whole registry and decides whether a session is still alive from how recently its transcript changed.
 
-鸡排哥只读本机文件：`~/.claude/projects/` 下的transcript、`~/.claude/sessions/` 下的会话记录，以及本机的CPU、内存读数。它不上传数据，也不调用任何模型，看板本身不消耗token；唯一的外部调用是在Ona（原Gitpod）云开发环境里经平台CLI读一次环境到期时间。它写的文件只有自己的分组、置顶、标记与缓存，放在 `~/.config/session-board/` 和 `~/.cache/session-board/`。
+## Data and privacy
 
-识别「等你授权」这一状态要在Claude Code里挂一个通知hook。扩展发现没挂时会提示，执行命令 `Cutlet Bro: Fix permission-detection hook` 会把它写进 `~/.claude/settings.json`；不挂也能用，只是这一种状态认不出来。
+Cutlet Bro reads only local data: transcripts under `~/.claude/projects/`, session records under `~/.claude/sessions/`, and the machine's CPU and memory readings. It sends no data anywhere and calls no model, so the board uses no tokens. It makes one external call, and only inside an Ona (formerly Gitpod) cloud development environment: it asks the Ona CLI once for the environment's expiry time. The only files it writes are its own groups, pins, marks and caches, under `~/.config/session-board/` and `~/.cache/session-board/`.
 
-## 适配配置
+To detect the "waiting for your permission" state, Cutlet Bro needs four Claude Code hooks: `Notification`, `Stop`, `SessionStart` and `SessionEnd`. The extension tells you when they are missing, and the command **Cutlet Bro: Fix permission-detection hook** adds them to `~/.claude/settings.json`. Without the hooks the rest of the board still works, but a session that is waiting for permission shows as running.
 
-不做任何配置就能用。要接进自己的工作流时，在 `scripts/` 旁边放一份 `cutlet-bro.config.json`（或用环境变量 `CUTLET_BRO_CONFIG` 指过去），可以：
+## Configuration
 
-- `plugins`：加载同目录下的Python模块作插件，例如真实账单来源、额外的命令行参数；
-- `workRootEnv`：交接与回报文件所在的根目录从哪个环境变量读（默认 `CUTLET_BRO_WORK_ROOT`）；
-- `claim`、`remoteProbeGlobs`：认领命令与远端安装位，给扩展用。
+Cutlet Bro works without configuration. To connect it to your own workflow, create a `cutlet-bro.config.json`. Cutlet Bro looks for it in this order: the `--config <path>` command-line option, the `CUTLET_BRO_CONFIG` environment variable, then `scripts/` (the directory that contains `adapter.py`). The file accepts these fields:
 
-配置读不了时，只读的命令照常出数并报出原因，会写数据的命令拒绝执行。字段与插件接口写在 `scripts/adapter.py` 的文件头。
+- `plugins`: Python modules in the same directory to load as plugins, for example a source of real billing data or extra command-line options.
+- `workRootEnv`: the environment variable that holds the root directory of handoff and report files (default `CUTLET_BRO_WORK_ROOT`).
+- `claim` and `remoteProbeGlobs`: a claim command and remote install locations, used by the extension.
 
-## 已知限制
+If the file cannot be read, read-only commands still produce data and report the reason, and commands that write data refuse to run. The fields and the plugin interface are documented at the top of `scripts/adapter.py`.
 
-- 鸡排哥依赖Claude Code没有公开文档的本地文件格式（transcript JSONL、会话记录）。Claude Code升级改了格式时，看板可能有一部分出不了数，请开issue。
-- 界面文字以中文为主，英文跟随VS Code的显示语言，也可以在设置 `cutletBro.locale` 里指定。
-- 这是早期预览版，版本号仍是0.x，设置项和命令行参数可能调整。
+## Known limitations
 
-## 开发
+- Cutlet Bro depends on local file formats that Claude Code does not document (transcript JSONL files and session records). If a Claude Code update changes them, parts of the board may stop showing data. Please open an issue when that happens.
+- The UI was written in Chinese first. English text follows the VS Code display language, and the `cutletBro.locale` setting overrides it.
+- This is an early preview (version 0.x). Settings and command-line options may change.
+
+## Development
 
 ```bash
-# Python 内核与终端版
+# Python core and terminal board
 cd scripts && python3 -m pytest -q
 
-# VS Code 扩展
+# VS Code extension
 cd vscode-extension
 npm ci
-npm test            # 编译并跑全部单元测试
-npm run package     # 打出 .vsix
+npm test            # compile and run all unit tests
+npm run package     # build the .vsix
 ```
 
-在VS Code里打开 `vscode-extension/` 按F5可以直接起调试窗口。看板的状态机与指标采集都在Python侧（`scripts/session_state.py`、`scripts/system_metrics.py`），扩展调用 `session_board.py --json-full` 取数，TypeScript只负责渲染。
+Open `vscode-extension/` in VS Code and press F5 to start an Extension Development Host window. The state machine and metric collection are in Python (`scripts/session_state.py`, `scripts/system_metrics.py`). The extension calls `session_board.py --json-full` for data, and the TypeScript code only renders it.
 
-## 反馈
+## Feedback
 
-用着有问题、想要什么功能，请在本仓库开issue。觉得有用的话点个star，我们靠它判断要不要继续投入。
+Please report problems and feature requests as GitHub issues. Stars help us decide how much more time to put into the project.
 
-## 许可
+## License
 
-MIT，见 [LICENSE](LICENSE)。随扩展分发的VS Code Codicons图标字体按CC BY 4.0授权，见 [vscode-extension/NOTICE.md](vscode-extension/NOTICE.md)。
+MIT, see [LICENSE](LICENSE). The VS Code Codicons icon font bundled with the extension is licensed under CC BY 4.0, see [vscode-extension/NOTICE.md](vscode-extension/NOTICE.md).

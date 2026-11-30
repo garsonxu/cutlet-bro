@@ -74,7 +74,7 @@ test("文案：清单相关的键中英两张表都有", () => {
 // —— 待决文件——
 // 有待决文件时 asks 取自它（件另有 line、since），摘要另有 pending 一块与 counts.pending / fresh。
 // 守：⑤ 选单第一行打开全文（Markdown 预览）、每件一行（描述写挂了几天与会话数/PR，详情写推荐，选了定位到 line，行尾按钮
-// 打开编排会话），下半截照旧列新冒出来的线与会话；⑥ 段头悬停按等待在不在两种说；⑦ 没有待决文件时选单仍走 showQuickPick。
+// 打开编排会话），下半截照旧列新冒出来的线与会话；⑥ 段头悬停说明未进卡事项不计入待决数；⑦ 没有待决文件时选单仍走 showQuickPick。
 const DAY = 86400;
 const HOME = process.env.HOME!;
 const PEND = path.join(HOME, "priv", "handoffs", "pending-decisions.md");
@@ -198,23 +198,23 @@ test("没有待决文件：选单照旧走 showQuickPick，没有「打开全文
   assert.ok(ext.decisionPicks(half).every((p: any) => p.pend === undefined));
 });
 
-test("段头悬停（0.47.0）：有待决文件时写文件里几件与改过的时刻；新冒出来的按等待在不在两种说，0条不写", () => {
+test("段头悬停：文件件数与修改时刻；未进卡事项单列，不受等待状态影响，0条不写", () => {
   const w = ext.decideTip(pendDigest());
-  assert.match(w, /^3 items in the decision file \(changed .*Nov 5.*10:00.*\); 2 more turned up that the orchestrator looks at first\. The file's items come first/);
+  assert.match(w, /^3 items in the decision file \(changed .*Nov 5.*10:00.*\); Lines or sessions awaiting a decision: 2\. These are not yet in the decision file; the orchestrator handles them first, outside the decision count\. The file's items come first/);
   const away = ext.decideTip(pendDigest({ patrol: { waiting: false, on: true, last_check: 0 } }));
-  assert.match(away, /^3 items in the decision file \(changed [^)]*\); 2 more awaiting a decision turned up \(the orchestrator is not waiting, so they count toward the 5\)\./);
+  assert.equal(away, w, "等待状态不改变未进卡事项的说明");
   const none = ext.decideTip(pendDigest({ counts: { lines: 3, open: 3, decide: 3, asks: 3, pending: 3, fresh: 0 } }));
   assert.match(none, /^3 items in the decision file \(changed [^)]*\)\. The file's items/);
   ctl.language = "zh-cn";
   try {
-    assert.match(ext.decideTip(pendDigest()), /^待决文件里3件（.*改过）；另有2条等编排会话先看。/);
-    assert.match(ext.decideTip(pendDigest({ patrol: undefined })), /；另有2条新冒出来的等拍板（编排会话不在岗，一并算进5条）。/);
+    assert.match(ext.decideTip(pendDigest()), /^待决文件里3件（.*改过）；另有2条等拍板的线或会话尚未进入待决文件，由编排会话先处理，不计入待决件数。/);
+    assert.match(ext.decideTip(pendDigest({ patrol: undefined })), /；另有2条等拍板的线或会话尚未进入待决文件，由编排会话先处理，不计入待决件数。/);
     assert.match(ext.decideTip(digest([ask({ title: "一件" })])), /^编排会话整理的拍板清单1件/, "没有待决文件：旧文案");
   } finally { ctl.language = "en"; }
 });
 
 test("文案：待决文件相关的键中英两张表都有", () => {
-  for (const k of ["lane.decideTipPending", "lane.freshWait", "lane.freshAway", "lane.decidePickPending", "lane.pendOpenAll",
+  for (const k of ["lane.decideTipPending", "lane.fresh", "lane.decidePickPending", "lane.pendOpenAll",
     "lane.pendAge", "lane.pendSess", "lane.pendPr", "lane.pendAnswer", "lane.pendBad", "lane.pendMissing",
     "lane.grpDecideTipPending"]) {
     const n = SRC.split(`"${k}":`).length - 1;

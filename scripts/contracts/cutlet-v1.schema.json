@@ -1555,7 +1555,8 @@
             "docx_md",
             "en_draft",
             "outbound",
-            "copy"
+            "copy",
+            "dispatch_handoff"
           ]
         },
         "outcome": {

@@ -87,6 +87,20 @@ def test_非Codex或坏记录不能了结也不制造前缀冲突(projects, reco
     assert ss.resolve_session_id(A[:8]) == A
 
 
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+@pytest.mark.parametrize("flag", ["--done", "--done-many"])
+def test_续跑记录键能单独了结与撤销(projects, monkeypatch, capsys, engine, flag):
+    key = A + ".c1234567890"
+    (projects / "state" / f"{key}.json").write_text(json.dumps(
+        {"engine": engine, "kind": "continue", "session": A, "parent": C}))
+    assert ss.resolve_session_id(key) == key
+    assert ss.resolve_session_id(A) == A  # 完整基础ID仍然优先。
+    out = _run(monkeypatch, capsys, f"{flag}={key}")
+    assert out["ok"] and ss.is_done(key) and not ss.is_done(A)
+    out = _run(monkeypatch, capsys, f"--undone={key}")
+    assert out["ok"] and not ss.is_done(key)
+
+
 def test_codex默认读HANDOFF_STATE_DIR(projects, monkeypatch):
     monkeypatch.delenv("CUTLET_CODEX_STATE_DIR")
     (projects / "state" / f"{A}.json").write_text('{"engine": "codex"}')

@@ -1,6 +1,6 @@
 {
   "ext.displayName": "鸡排哥",
-  "ext.description": "多会话状态看板——像一个人守着一排油锅，同时盯住你所有的 Claude 会话。状态栏一眼看哪个会话该你接管，点开看完整表（内存/CPU/分支/活动）。复用 session_board.py，零 token。",
+  "ext.description": "同时开着多个Claude Code会话时用的看板：看清哪个会话在跑、在等你、跑完未读或卡住，点一下切过去。只读本机文件，不消耗token。",
   "cmd.open": "鸡排哥: 打开看板",
   "cmd.refresh": "鸡排哥: 立即刷新",
   "view.title": "鸡排哥",

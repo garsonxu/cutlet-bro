@@ -606,7 +606,7 @@ class LocalWork:
     def beat(self, step): pass
     def _beat_loop(self): pass
     def run(self): return "完成"
-    def finish(self, status, reason): return status
+    def finish(self, status, reason, remaining_reviews=()): return status
 line.Line = LocalWork
 raise SystemExit(line.main(["child"]))
 '''

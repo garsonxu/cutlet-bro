@@ -1784,6 +1784,16 @@ def _relay_scope() -> "list | None":
     return logs or None
 
 
+def _registry_pool_starts():
+    """可选登记表的计费起点；配置错误由计费视图报告，原估算继续给保守读数。"""
+    mr = model_route()
+    try:
+        registry = mr.pools() if mr is not None and hasattr(mr, "pools") else None
+        return {p: v["from"] for p, v in (registry or {}).items() if v.get("from") is not None}
+    except Exception:
+        return {}
+
+
 def _route_budgets() -> "tuple[dict | None, str]":
     """各出口池的周额度 `({pool_id: 美元}, 原因)`，来自路由策略文件；没配、找不到解析器或配置错时第一项为None。"""
     mr = model_route()
@@ -2014,6 +2024,13 @@ def _fmt_in_tz(ts: float, tz_name: str) -> str:
 
 
 
+def _bill_cache_current(mtime: float, now: "float | None" = None) -> bool:
+    """实报缓存是不是本账单周取的：落盘时刻不早于本周起点。起点取本机周界（`week_window()`）与账单周界
+    （UTC周一00:00，`registry_week_start`）中较晚的一个：两者不一致时宁可多落一会儿估算，也不把上周的账单当本周。"""
+    t = time.time() if now is None else now
+    return mtime >= max(week_window()[0], registry_week_start(t))
+
+
 def week_window_metadata() -> dict:
     """周汇总共用的起点与显示标签；时区解析和格式化仍由本模块维护。"""
     since, tz = week_window()
@@ -2059,6 +2076,7 @@ def _cost_scope() -> dict:
         **({"route_ledger": _route_ledger_scope()} if _route_ledger_scope() else {}),
         # relay逐笔分账：日志内容不进哈希，理由同上
         **({"relay_logs": _relay_scope()} if _relay_scope() else {}),
+        **({"pool_starts": starts} if (starts := _registry_pool_starts()) else {}),
     }
 
 
@@ -2355,7 +2373,7 @@ def merge_requests(records) -> list:
 
 def pool_of(rec, rids, rows, ledger, starts) -> str:
     """一笔记录归到哪个池：出口池ID；`""` 是账号池；`"?"` 是未归属（归池顺序见 `estimate_week_usage`）。
-    台账里该会话在这笔之前已有行、而 `pool_at` 给None，是显式账号池行（宿主仓库 ：模型路由按天平滑，新会话被分到
+    台账里该会话在这笔之前已有行、而 `pool_at` 给None，是显式账号池行（宿主仓库 ：模型路由严格先后，账号池未满时只用账号池；会话落到
     账号池时登记），记账号池，不落入 `?`：否则relay启用后它们会在计费视图里被当成未登记会话另行注明。
     `estimate_week_usage` 与 `day_pools` 共用这一处，别在别处再写一份分池规则。"""
     pool = rids.get(rec.get("request_id")) if rids else None
@@ -2371,7 +2389,7 @@ def pool_of(rec, rids, rows, ledger, starts) -> str:
     return ""
 
 
-def estimate_week_usage(windows: "list | None" = None) -> dict | None:
+def estimate_week_usage(windows: "list | None" = None, *, week_start: "float | None" = None) -> dict | None:
     """扫本周动过的 transcript，按四类 token 估算本周花费。取不到任何数据 → None。
 
     分 input / output / cache_write / cache_read 【四类】算，不是拿总 token 乘一个单价：
@@ -2379,6 +2397,8 @@ def estimate_week_usage(windows: "list | None" = None) -> dict | None:
 
     按 requestId 合并：一次 API 请求会落多条 assistant 消息，不合并会把同一次调用算好几遍；
     合并取各字段最大值而不是先见到的那条，规则与理由见 `merge_requests()`。
+
+    `week_start`仅供登记表按固定周期重算；原调用仍用week_window，不改变会话花费列的周界。
 
     `windows` = 当前**计费池**占用的时间区间（见 `_pool_windows`）。`None` = 不过滤，
     行为与没有本功能时逐字一致（未知池 / 无台账 / 去抖压住了切换都走这一支）。
@@ -2405,7 +2425,7 @@ def estimate_week_usage(windows: "list | None" = None) -> dict | None:
     上面那些账号池的数（含 `tokens`）；逐会话列 `by_session` 不分池。台账读不了时 `route_pools` 为None、
     `route_why` 写原因，全部照旧算进账号池（多报方向，不记0）；找不到解析器时这两个键都不出。
     """
-    wk, _tz = week_window()
+    wk = week_window()[0] if week_start is None else week_start
     ledger = _route_ledger()
     rows = (ledger or {}).get("rows") or {}
     routed: dict = {}             # 出口池 → 原始记录（分池在合并之前，理由同下面的 windows）
@@ -2430,6 +2450,7 @@ def estimate_week_usage(windows: "list | None" = None) -> dict | None:
     relay = _relay_index()
     rids = (relay or {}).get("ids") or {}
     starts = (relay or {}).get("starts") or []
+    pool_starts = _registry_pool_starts()
     unattributed: list = []
     session_pool: dict = {}       # 会话 → (最后一笔的时刻, account/route:*/?)
     def _note(rec, pool):
@@ -2485,16 +2506,15 @@ def estimate_week_usage(windows: "list | None" = None) -> dict | None:
     k = cost_k()
     route = {}
 
-    def _gw(recs, sessions=True):
-        gw = 0.0
-        for rec in merge_requests(recs):
-            if rec["model"] == "<synthetic>":
-                continue
-            usd = price_of(rec)
-            gw += price_of(rec, gateway=True)
-            if sessions and rec["session"]:
-                by_session[rec["session"]] = by_session.get(rec["session"], 0.0) + usd
-        return round(gw * k, 2)
+    def _gw(recs, sessions=True, since=None):
+        merged = merge_requests(recs)
+        # 会话列始终累计整周；池窗口在池内请求合并之前过滤，保留既有去重口径。
+        if sessions:
+            for rec in merged:
+                if rec["model"] != "<synthetic>" and rec["session"]:
+                    by_session[rec["session"]] = by_session.get(rec["session"], 0.0) + price_of(rec)
+        billed = merged if since is None else merge_requests(r for r in recs if r["ts"] >= since)
+        return round(sum(price_of(r, gateway=True) for r in billed if r["model"] != "<synthetic>") * k, 2)
     if ledger is not None or relay is not None:
         ledger = ledger or {"rows": {}}
         route = {"route_pools": None, "route_why": ledger["why"]} if "why" in ledger else {"route_pools": {}}
@@ -2510,7 +2530,8 @@ def estimate_week_usage(windows: "list | None" = None) -> dict | None:
             firsts = [t for entries in rows.values() for t, p in entries if p == pool]
             firsts += [at for at, p, _ in starts if p == pool] or [min(r["ts"] for r in recs)]
             if route["route_pools"] is not None:
-                route["route_pools"][pool] = {"cost_usd": _gw(recs), "since": round(max(wk, min(firsts)))}
+                route["route_pools"][pool] = {"cost_usd": _gw(recs, since=pool_starts.get(pool)),
+                                               "since": round(max(wk, pool_starts.get(pool, wk), min(firsts)))}
     if relay is not None:
         # 这些钱已在主数里（上面 `_account` 照样yield），这里只量出来给计费视图扣；会话花费不再加一遍
         route["unattributed"] = {"cost_usd": _gw(unattributed, sessions=False) if unattributed else 0.0,
@@ -2892,7 +2913,8 @@ def _usage_snapshot(force: bool = False) -> dict | None:
     if not force:
         # 先看实报快照：它跟口径无关，且实报优先于估算。
         try:
-            if time.time() - os.stat(_USAGE_CACHE).st_mtime < _USAGE_TTL:
+            _mt = os.stat(_USAGE_CACHE).st_mtime
+            if time.time() - _mt < _USAGE_TTL and _bill_cache_current(_mt):
                 with open(_USAGE_CACHE, encoding="utf-8") as fh:
                     cached = json.load(fh)
                 if cached and not cached.get("estimated"):
@@ -3058,12 +3080,25 @@ def _usage_snapshot(force: bool = False) -> dict | None:
         # 那直接推翻了本函数自己的原则「陈旧的真账单 > 新鲜的估算」。非零的真账单，判定立
         # 与不立都该复用；判定只用来判「这个 0 可不可信」。
         est_cached = None                      # 只为省一次全盘扫描，不参与 est_reason 判定
+        rolled = False                         # 缓存里是上一个账单周的实报（见下）
         if no_bill_est is None:
             try:
+                _mt = os.stat(_USAGE_CACHE).st_mtime
                 with open(_USAGE_CACHE, encoding="utf-8") as fh:
                     stale = json.load(fh)
             except Exception:
-                stale = None
+                stale, _mt = None, None
+            # ⚠️ 【上一个账单周的实报一律不复用】「陈旧的真账单 > 新鲜的估算」只在同一账单周里成立。
+            # 这份缓存没有年龄上限，取数一直失败（门户令牌过期没续上）时，跨过周一00:00（UTC）后它就是
+            # 上周的账单连同上周的出口池估算，被当成本周显示，`--pool-day` 跟着把上周的周占比交给选池
+            # （2026-11-30实测：周一10:2x北京顶栏仍是上周的$4,205，选池读到Own 100.7%、2nd 91.9%，新线落到第4池）。
+            # 改走下面的估算；上周账单报的预算是这个账号的周额度，留作估算的分母（override仍压过它）。
+            if isinstance(stale, dict) and not stale.get("estimated") and _mt is not None \
+                    and not _bill_cache_current(_mt):
+                if week_budget_cents is None and type(stale.get("budget_usd")) in (int, float) \
+                        and math.isfinite(stale["budget_usd"]) and stale["budget_usd"] > 0:
+                    week_budget_cents = round(stale["budget_usd"] * 100)
+                stale, rolled = None, True
             # ⚠️ 必须 isinstance 而不是 `if stale`：本函数把这段的 try 收窄成只包 open/load
             # 之后，`.get()` 就落在 try 外面了，快照若是**合法但非对象**的 JSON（`5` /
             # `"x"` / `[1]`）会抛 AttributeError 打穿整个看板——main 上这个 if 在 try 里，
@@ -3101,6 +3136,10 @@ def _usage_snapshot(force: bool = False) -> dict | None:
         # 降级第二层：确实没有 外部账单插件（**纯 Ona 容器就是这样**）→ 本地 transcript 估算。
         # 一律标 estimated=True 并带上口径元数据，渲染端必须显示成「估算」。
         est = no_bill_est or est_cached or _est_once()
+        if not est and rolled:
+            # 上周账单不复用、本周本地又一笔都没有：本周就是$0（带沿用的预算），不让预算条整条消失（N-1同口径）
+            est = {"cost_usd": 0.0, "list_usd": 0.0, "cw1h_usd": 0.0, "tokens": 0,
+                   "by_kind": {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}}
         if not est:
             return None
         # ⚠️ 【预算基数优先用账单报的那个，不许无条件退回硬编码默认值】
@@ -3486,7 +3525,314 @@ def _route_local(snap: dict, week_start: float) -> "tuple[dict | None, str]":
     return out, why
 
 
-def week_pace(now: "float | None" = None, snapshot: "dict | None" = None, local: bool = False, peers=None) -> dict:
+FORECAST_MIN_H = 3
+
+
+def registry_week_start(now):
+    """登记表周期固定为北京时间周一08:00，即UTC周一00:00；不读取旧时区设置。"""
+    from datetime import datetime, timezone, timedelta
+    stamp = datetime.fromtimestamp(now, timezone.utc)
+    return (stamp - timedelta(days=stamp.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _registry_enabled():
+    mr = model_route()
+    try:
+        return mr is not None and hasattr(mr, "pools") and mr.pools() is not None
+    except Exception:
+        return False  # 配置错误仍由_registry_billing显式报告
+
+
+def _registry_retired_at(mr, registry, now):
+    """按策略位置记录首次观察到retired的时间；恢复active或移除后清除，避免下次停用继承旧日期。
+
+    状态文件不是可重建的金额缓存；文件损坏不覆盖，也不把停用日期悄悄重置到本周。
+    观察开始前的状态变更无法追溯；until只表示有效期，不冒充停用时刻。
+    """
+    # 与路由台账同目录保存事实状态，不能随可重建的usage缓存一起被清理。
+    policy_path = mr.policy_file().resolve()
+    path = str(policy_path.with_name("pool-lifecycle.json"))
+    policy = policy_path.name  # 状态随配置目录迁移时，保留同一策略的观察时间
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    import fcntl
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            if not isinstance(doc, dict) or not all(isinstance(v, dict) for v in doc.values()):
+                raise ValueError("停用时间记录格式错误")
+        except FileNotFoundError:
+            doc = {}
+        old = doc.get(policy, {})
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in old.values()):
+            raise ValueError("停用时间记录含非法时间")
+        current = {}
+        for p, entry in registry.items():
+            if entry["status"] == "retired":
+                current[p] = old.get(p, now)
+        if current != old:
+            doc[policy] = current
+            tmp = f"{path}.{os.getpid()}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+        return current
+
+
+def _registry_period_estimate(wk, now):
+    """复用估算缓存时限；固定周期与窗口参与缓存键，避免每次刷新重扫全部记录。"""
+    windows = _billing_call(_billing(), "est_windows")
+    path = _est_cache_path({**_cost_scope(), "registry_week_start": wk, "registry_windows": windows})
+    try:
+        with open(path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        if saved.get("period_start") == wk and 0 <= now - saved["at"] < _USAGE_TTL and isinstance(saved.get("estimate"), dict):
+            return saved["estimate"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    estimate = estimate_week_usage(windows, week_start=wk)
+    if estimate is not None:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"at": now, "period_start": wk, "estimate": estimate}, fh)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return estimate
+
+
+def _registry_source(out, snap, now, wk, peers):
+    """只为登记表投影准备同周期的本机与对端读数，不改旧pace或逐会话列。"""
+    bill = dict(out.get("billing") or {})
+    source = snap
+    incomplete = set()
+    if out.get("week_start") != wk and snap:
+        source = dict(snap)
+        est = _registry_period_estimate(wk, now)
+        source["est_route_pools"] = (est or {}).get("route_pools")
+        if snap.get("estimated") and est is not None:
+            source["week_cost_usd"] = est["cost_usd"]
+        else:
+            # 实报账单只有接口自己的weekly周期，核不了是否等于固定周期，不改标成固定周期；估算重算失败同样未知
+            source["account_period_unknown"] = True
+        legacy_pools = bill.get("pools") or {}
+        bill = {}
+        if peers is not None:
+            route, _ = _route_local(source, wk)
+            acct = source.get("pool") or source.get("est_account_pool")
+            live = {"pool": source.get("pool") if source.get("estimated") else None,
+                    "account_pool": acct, "cost_usd": None if source.get("account_period_unknown") else source.get("week_cost_usd"),
+                    "since": wk, "estimated": bool(source.get("estimated")), "by_pool": route or {},
+                    "unattributed": (est or {}).get("unattributed")}
+            lost = None  # None = 对端一台都没读到
+            try:
+                result, _ = peers(wk, live)
+                bill = dict((result or {}).get("billing") or {})
+                lost = {m.get("env") for m in bill.get("missing") or [] if isinstance(m, dict)}
+            except Exception:
+                pass  # 本机读数仍可显示；缺失部分不伪装成完整余额
+            # 对端仍按各自week_window发布，差过WEEK_SKEW_SEC就按固定周期读不到（进missing）；它们在旧周界下花过钱的池
+            # 只剩本机那部分，记金额不完整，不拿部分花费算余额与预测
+            def spent(x):
+                return type(x) in (int, float) and math.isfinite(x) and x > 0
+            for p, v in legacy_pools.items():
+                if not isinstance(v, dict):
+                    continue
+                envs = v.get("envs") if isinstance(v.get("envs"), dict) else {}
+                if spent(v.get("peer_usd")) if lost is None else any(e in lost and spent(usd) for e, usd in envs.items()):
+                    incomplete.add(p)
+            if incomplete:
+                bill["why"] = [*(bill.get("why") or []), "对端读数按旧周界发布，固定周期下读不到，所在池金额不完整"]
+    previous = dict(bill.get("pools") or {})
+    acct = source.get("pool") or source.get("est_account_pool")
+    cost = source.get("week_cost_usd")
+    known_cost = type(cost) in (int, float) and math.isfinite(cost)
+    if acct == "account" and known_cost:
+        previous.setdefault("account", {"cost_usd": cost, "budget_usd": out.get("budget_usd"),
+                                        "pct": None, "envs": {}, "since": wk,
+                                        "cost_known": not source.get("account_period_unknown", False)})
+    elif known_cost and cost > 0 and not source.get("account_period_unknown"):
+        bill.setdefault("unattributed", {"cost_usd": cost, "envs": {}, "why": ["本机账号池尚未识别"]})
+    elif known_cost and cost > 0:
+        # 实报账单的周期核不了是否等于固定周期，不当本周期花费进未归属；账号池金额未知已让余额判不足
+        bill["why"] = [*(bill.get("why") or []), "本机实报账单的周期与固定周期不同，未计入本周期"]
+    for p, value in (source.get("est_route_pools") or {}).items():
+        if type(value.get("cost_usd")) in (int, float):
+            previous.setdefault(p, {**value, "budget_usd": None, "pct": None, "envs": {}})
+    period_unknown = bool(source.get("account_period_unknown"))
+    for p in incomplete:
+        # 本机按固定周期算出的那部分是下界（partial）；账号池的金额若来自周期核不了的实报账单，就不是下界
+        previous[p] = {**previous.get(p, {"cost_usd": 0.0, "budget_usd": None, "pct": None, "envs": {}}),
+                       "cost_known": False, "partial": p != "account" or not period_unknown}
+    if "account" in incomplete:
+        source["account_period_unknown"] = True  # 账号池只剩本机那部分：周占比记None，选池退回旧周界读数（pool_day）
+    if source.get("account_period_unknown") and "account" in previous:
+        previous["account"] = {**previous["account"], "cost_known": False}
+    return bill, previous, source
+
+
+def pool_forecast(v, week_start, now):
+    """同一处计算单池与使用顺序的今日速率；量纲为美元/天，时间为epoch秒。"""
+    budget, cost, day = v.get("budget_usd"), v["cost_usd"], v.get("day_usd")
+    since = max(week_start, v.get("from") or week_start, v.get("since") or week_start)
+    v["since"] = since
+    elapsed = now - max(day_start_of(now, week_start=week_start), since)
+    rate = day / elapsed * DAY_SEC if isinstance(day, (int, float)) and elapsed > 0 else None
+    valid_budget = isinstance(budget, (int, float)) and budget > 0
+    young = now - since < FORECAST_MIN_H * 3600
+    if valid_budget and (young or rate is None):
+        rate = max(rate or 0, budget / 7)
+    v["rate_usd_day"] = rate
+    v["exhaust_at"] = None
+    if not valid_budget or v.get("cost_known") is False:
+        v["forecast"] = "insufficient"
+        return
+    remaining = max(0, budget - cost)
+    end = now + remaining / rate * DAY_SEC if rate else None
+    if remaining == 0:
+        end = now
+    v["exhaust_at"] = end
+    enough = end is None or end >= week_start + 7 * DAY_SEC
+    v["forecast"] = "enough" if enough else "starting" if young else "runs_out"
+
+
+def _registry_session_names(route):
+    """复用会话解析器取路由所指会话的显示名；文件不可读时保留配置里的会话标识。"""
+    import glob
+    from session_state import PROJECTS_DIR, scan_session
+    names = []
+    for sid in route.get("session_ids", []):
+        name = sid
+        if os.path.basename(sid) == sid:
+            for path in glob.glob(os.path.join(PROJECTS_DIR, "*", glob.escape(sid) + ".jsonl")):
+                try:
+                    info = scan_session(path, cache=True)
+                    if info is not None:
+                        name = info.title
+                        break
+                except Exception:
+                    continue
+        names.append(name)
+    return ", ".join(names)
+
+
+def _registry_billing(out, snap, now, peers=None, *, include_day=True):
+    """可选pools仅增强显示契约；未配置时原对象原样返回，派线字段不变。"""
+    mr = model_route()
+    if mr is None or not hasattr(mr, "pools"):
+        return out
+    try:
+        registry = mr.pools()
+        if registry is None:
+            return out
+        routes = mr.routes() or []
+        overflow = (mr.balance() or {}).get("overflow", [])
+    except Exception as e:  # 配置错必须显示原因，不能伪装成未配置
+        out["billing"] = {**out.get("billing", {}), "registry_error": str(e)}
+        return out
+    bill = dict(out.get("billing") or {})
+    if bill.get("error"):
+        return out
+    wk = registry_week_start(now)
+    bill, previous, snap = _registry_source(out, snap, now, wk, peers)
+    try:
+        retired = _registry_retired_at(mr, registry, now)
+    except (OSError, ValueError) as e:
+        out["billing"] = {"error": f"停用时间记录不可用：{e}"}
+        return out
+    # 账号池是保留池，登记表可省略它；已识别的本机/对端读数仍须补全元数据。
+    if "account" not in registry and "account" in previous:
+        registry = {"account": {"label": None, "budget_usd": None, "status": "active", "from": None, "until": None, "shared": False}, **registry}
+    by_id = {r["id"]: r for r in routes}
+    first = {}
+    for r in routes:
+        first.setdefault(r["pool_id"], r)
+    try:
+        ledger, bad = mr.read_ledger()
+        path = mr.ledger_file()
+        counts = {} if not bad and path is not None and path.is_file() else None
+        if counts is not None:
+            for entries in ledger.values():
+                # 同一会话重复登记只算一次；回到账号池的null也认作account。
+                for p in {p or "account" for at, p in entries if now - 3600 <= at <= now}:
+                    counts[p] = counts.get(p, 0) + 1
+    except Exception:
+        counts = None
+    try:
+        day = pool_day(now=now) if include_day else {}
+        day = day.get("pools", {}) if day.get("day_start") == round(day_start_of(now, week_start=wk)) else {}
+    except Exception:
+        day = {}
+    pools, number = {}, 0
+    for p, entry in registry.items():
+        if p != "account":
+            number += 1
+        old = previous.get(p)
+        v = dict(old or {"cost_usd": 0.0, "budget_usd": None, "pct": None, "envs": {}})
+        evidence = old is not None and (old.get("cost_known") is False or v.get("cost_usd", 0) > 0 or p in (snap.get("est_route_pools") or {})
+                                         or p == "account" and (snap.get("pool") or snap.get("est_account_pool")) == "account")
+        r = first.get(p, {})
+        scope = "account" if p == "account" else r.get("scope", "standby")
+        rank = next((i + 1 for i, rid in enumerate(overflow) if by_id[rid]["pool_id"] == p), None)
+        kind = _registry_session_names(r) if scope == "session" else scope
+        v.update({k: entry[k] for k in ("label", "status", "from", "until", "shared")})
+        v["retired_at"] = retired.get(p)
+        v.setdefault("cost_known", old is not None or p != "account" and isinstance(snap.get("est_route_pools"), dict) and counts is not None)
+        if p != "account":
+            v["budget_usd"] = r.get("weekly_budget_usd", entry["budget_usd"])
+        elif not old:
+            v["budget_usd"] = out.get("budget_usd")
+        v.update(order=0 if p == "account" else number, scope=scope,
+                 who={"kind": kind, "sessions_1h": counts.get(p, 0) if counts is not None else None, "overflow_rank": rank},
+                 day_usd=(day.get(p) or {}).get("day_usd"))
+        if not evidence:
+            v["registered_only"] = True
+        v["pct"] = round(v["cost_usd"] / v["budget_usd"] * 100, 1) if v["budget_usd"] and v["cost_known"] else None
+        if v.get("partial") and v["budget_usd"] and type(v.get("cost_usd")) in (int, float):
+            v["floor_pct"] = round(v["cost_usd"] / v["budget_usd"] * 100, 1)  # 只给选池当下界，不进显示
+        pool_forecast(v, wk, now)
+        pools[p] = v
+    # 本周仍有花费但已从登记表移除的池不能消失；不给它们编造登记顺序。
+    pools.update({p: v for p, v in previous.items() if p not in pools})
+    candidates = ["account"] if "account" in pools else []
+    candidates += [r["pool_id"] for r in routes if r["scope"] == "container"]
+    candidates += [by_id[rid]["pool_id"] for rid in overflow]
+    order, skipped = [], []
+    for p in dict.fromkeys(candidates):
+        if pools.get(p, {}).get("scope") == "session":
+            continue
+        why = mr.pool_off_reason(p, now, registry=registry)
+        if why:
+            skipped.append({"pool_id": p, "why": why})
+        elif p in pools:
+            order.append(p)
+    sufficient = bool(order) and all(pools[p].get("cost_known") is not False and pools[p].get("budget_usd") and pools[p].get("rate_usd_day") is not None for p in order)
+    # 账号池尚未识别且还有未归属花费时，无法把登记占位的0当成实际已用。
+    if pools.get("account", {}).get("registered_only") and (bill.get("unattributed") or {}).get("cost_usd", 0) > 0:
+        sufficient = False
+    rate = sum(pools[p]["rate_usd_day"] for p in order) if sufficient else 0
+    remaining = sum(max(0, pools[p]["budget_usd"] - pools[p]["cost_usd"]) for p in order) if sufficient else 0
+    account = pools.get("account") or {}
+    account_cost, account_budget = (account["cost_usd"], account.get("budget_usd")) if account.get("cost_known") else (snap.get("week_cost_usd"), out.get("budget_usd"))
+    bill["account_week_pct"] = round(account_cost / account_budget * 100, 1) if type(account_cost) in (int, float) and account_budget and not snap.get("account_period_unknown") else None
+    bill.update(pools=pools, runway={"order": order, "exhaust_at": round(now + remaining / rate * DAY_SEC) if rate else None,
+                                    "basis": "rate" if sufficient else "insufficient", "skipped": skipped},
+                week_start=wk, at=now)
+    out["billing"] = bill
+    return out
+
+
+def week_pace(now: "float | None" = None, snapshot: "dict | None" = None, local: bool = False, peers=None, *, registry_view: bool = True, registry_day: bool = True) -> dict:
     """本周花费进度：`{pace, week_pct, frac, since, week_start, week_cost_usd, budget_usd, estimated, pool}`。
     `pace` = 已花占周额度的比例 ÷ 这段额度已过时间的比例。这段额度从 `since` 到下周一：`since` 是本周一（`week_window()`），
     当前计费池周中才开始计时取换池时刻（`_pace_start`）；已过时间至少算 `PACE_MIN_SEC`。
@@ -3507,7 +3853,8 @@ def week_pace(now: "float | None" = None, snapshot: "dict | None" = None, local:
     from remote_source import pool_provenance
     provenance = pool_provenance(snap.get("pool_provenance")) if snap else _pool_diagnostics()
     if not snap:
-        return {"pace": None, "why": "取不到本周花费", "pool_provenance": provenance}
+        empty = {"pace": None, "why": "取不到本周花费", "pool_provenance": provenance}
+        return _registry_billing(empty, {}, time.time() if now is None else now, include_day=registry_day) if registry_view and not local else empty
     fallback = snap.get("budget_source") == "fallback"
     pct = None if fallback else snap.get("week_pct")
     budget = None if fallback else snap.get("budget_usd")
@@ -3620,24 +3967,25 @@ def week_pace(now: "float | None" = None, snapshot: "dict | None" = None, local:
         # 本机分池的原因（relay日志读不了、解析器旧等）随计费视图给顶栏悬停：两个池的数为什么是这样，界面上要看得到
         if route_why and not res["billing"].get("error"):
             out["billing"] = {**res["billing"], "why": [w for w in route_why.split("；") if w]}
-    return out
+    return _registry_billing(out, snap, t, peers, include_day=registry_day) if registry_view else out
 
 
 DAY_SEC = 86400
 POOL_DAY_TTL = 60   # `--pool-day` 的缓存秒数：同一分钟内的并发起线只扫一次当日记录
 
 
-def days_left_of(now: "float | None" = None) -> int:
+def days_left_of(now: "float | None" = None, *, week_start=None) -> int:
     """本周还剩几天（含今天）：周窗起点那天是7，周日是1。选池的日额度 = 今天起点时剩余周额度 ÷ 它（周一正好是周额度/7）。"""
-    wk, _tz = week_window()
+    wk = week_window()[0] if week_start is None else week_start
     t = time.time() if now is None else now
     return 7 - min(6, max(0, int((t - wk) // DAY_SEC)))
 
 
-def day_start_of(now: "float | None" = None) -> float:
-    """「今日」的起点：从周窗起点（`week_window()`，默认北京周一08:00）起每满24小时一天，与周额度同一把尺子，
+def day_start_of(now: "float | None" = None, *, week_start=None) -> float:
+    """「今日」的起点：旧模式沿用week_window；登记表调用方显式传入北京时间周一08:00的周界。
+    从周窗起点每满24小时一天，与周额度同一把尺子，
     七天正好铺满一周，日额度即周额度/7。"""
-    wk, _tz = week_window()
+    wk = week_window()[0] if week_start is None else week_start
     t = time.time() if now is None else now
     return wk + max(0, int((t - wk) // DAY_SEC)) * DAY_SEC
 
@@ -3646,7 +3994,8 @@ def day_pools(now: "float | None" = None) -> dict:
     """今日各池花费 `{day_start, usd: {池: 美元}}`：分池规则就是 `pool_of`（与周估算同一处），美元是网关口径目录价乘K
     （与 `estimate_week_usage` 的出口池一支同口径）。`?`（未归属）并进账号池，多报账号池，与「`?` 仍留在主数」同方向。
     账号池键是 `"account"`。取不到记录时各池为0（今天确实没花）。"""
-    start = day_start_of(now)
+    t = time.time() if now is None else now
+    start = day_start_of(t, week_start=registry_week_start(t) if _registry_enabled() else None)
     ledger = _route_ledger()
     rows = (ledger or {}).get("rows") or {}
     relay = _relay_index()
@@ -3654,6 +4003,7 @@ def day_pools(now: "float | None" = None) -> dict:
     starts = (relay or {}).get("starts") or []
     seen: dict = {}
     by_pool: dict = {}
+    pool_starts = _registry_pool_starts()
     for rec in iter_usage_records(start):
         if rec["model"] == "<synthetic>":
             continue
@@ -3664,7 +4014,8 @@ def day_pools(now: "float | None" = None) -> dict:
             pool = pool_of(rec, rids, rows, ledger, starts)
             if rid:
                 seen[rid] = pool
-        by_pool.setdefault("account" if pool in ("", "?") else pool, []).append(rec)
+        if rec["ts"] >= pool_starts.get(pool, start):
+            by_pool.setdefault("account" if pool in ("", "?") else pool, []).append(rec)
     k = cost_k()
     usd = {p: round(sum(price_of(r, gateway=True) for r in merge_requests(recs)) * k, 2)
            for p, recs in by_pool.items()}
@@ -3684,7 +4035,9 @@ def pool_day(now: "float | None" = None) -> dict:
     读不全时 `pools` 里缺项，另给 `why`，调用方按「读数不可用」处理，不当0；周窗切换后最初 `WEEK_ROLL_STALE_SECONDS` 秒周占比记None（见下）。结果缓存 `POOL_DAY_TTL` 秒，缓存缺失时
     文件锁让并发调用只算一次。"""
     t = time.time() if now is None else now
-    start = day_start_of(t)
+    registered = _registry_enabled()
+    wk = registry_week_start(t) if registered else week_window()[0]
+    start = day_start_of(t, week_start=wk)
     path = _pool_day_path()
 
     def cached():
@@ -3714,16 +4067,33 @@ def pool_day(now: "float | None" = None) -> dict:
         pass
     try:
         day = day_pools(t)
-        pace = week_pace(now=t)
+        pace = week_pace(now=t, registry_view=registered, registry_day=False)
         pools = {"account": {"day_usd": day["usd"].get("account", 0.0), "week_pct": pace.get("week_pct"),
                              "budget_usd": pace.get("budget_usd")}}
-        for p, v in (pace.get("route_pools") or {}).items():
-            pools[p] = {"day_usd": day["usd"].get(p, 0.0), "week_pct": v.get("pct"), "budget_usd": v.get("budget_usd")}
-        out = {"day_start": day["day_start"], "days_left": days_left_of(t), "at": round(t, 3), "pools": pools}
+        legacy = pace.get("route_pools") or {}
+        billed = (pace.get("billing") or {}).get("pools", {}) if registered else {}
+
+        def floor_or_legacy(v, old):
+            # 登记表金额未知时选池仍要满池判据：对端读不到的池取 max(本机固定周期下界, 旧周界读数)；
+            # 账号池实报账单周期核不了时退回旧周界读数（合并前的行为）；台账缺项等其余未知仍记None，选池跳过
+            got = [x for x in (v.get("floor_pct"), old) if type(x) in (int, float)]
+            return max(got) if got else None
+        if registered:
+            acct_pct = (pace.get("billing") or {}).get("account_week_pct")
+            acct = billed.get("account") or {}
+            pools["account"]["week_pct"] = acct_pct if acct_pct is not None else floor_or_legacy(acct, pace.get("week_pct"))
+        for p, v in (billed if registered else legacy).items():
+            if p == "account":
+                continue
+            pct = v.get("pct")
+            if pct is None and registered and v.get("partial"):
+                pct = floor_or_legacy(v, (legacy.get(p) or {}).get("pct"))
+            pools[p] = {"day_usd": day["usd"].get(p, 0.0), "week_pct": pct, "budget_usd": v.get("budget_usd")}
+        out = {"day_start": day["day_start"], "days_left": days_left_of(t, week_start=wk), "at": round(t, 3), "pools": pools}
         why = pace.get("route_why") or pace.get("why")
-        if t - week_window()[0] < WEEK_ROLL_STALE_SECONDS:
+        if t - wk < WEEK_ROLL_STALE_SECONDS:
             # 周窗刚切换：`week_pace` 读的快照缓存只按修改时间判新鲜（`_USAGE_TTL`），这几分钟里的周占比可能还是上周末的
-            # 数，上周末到过满池线的池会被误判满。宁可记读不到（调用方按散列均分），也不拿旧数判满。
+            # 数，上周末到过满池线的池会被误判满。宁可记读不到（调用方按 `balance` 判法选择可用池），也不拿旧数判满。
             for v in pools.values():
                 v["week_pct"] = None
             why = why or "周窗刚切换，周占比读数可能还是上周的"

@@ -326,7 +326,7 @@ test("小段头的计数与直管的小签（0.44.0）：没了结、在跑几�
 });
 
 // —— 待决文件——
-// 有待决文件时摘要另出 counts.pending / fresh、各组 pending / fresh 与 pending 那一块；扩展按 patrol.waiting 选显示哪个数。
+// 有待决文件时摘要另出 counts.pending / fresh、各组 pending / fresh 与 pending 那一块；扩展恒取pending，新冒出来的另显+N。
 // 这份数据：待决文件3件（官网与产品1件、直管2件），新冒出来2条（官网与产品1条、直管1条），decide = 5。
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function pendWorld(waiting: boolean | undefined, pending: Record<string, any> = {}, counts: Record<string, number> = {}) {
@@ -351,17 +351,17 @@ test("待决文件（0.47.0）：等待挂着时段头显示文件里的件数�
   assert.doesNotMatch(rowOf(html, 'data-ogrp="tools"'), /lane-decide/, "工具链运维：0 不画");
   assert.equal(chipN(rowOf(html, 'data-ogrp="__direct"')), 2, "总台直管：段头3 - 各组1 = 2（0.52.0 起未归组待决也写在直管头上，总台选单照旧列全部）");
   assert.match(rowOf(html, 'data-ogrp="product"'),
-    /title="1 to decide in this group: its 1 items in the decision file; 1 more turned up that the orchestrator looks at first\. Opens/);
+    /title="1 to decide in this group: its 1 items in the decision file; Lines or sessions awaiting a decision: 1\. These are not yet in the decision file; the orchestrator handles them first, outside the decision count\. Opens/);
   assert.doesNotMatch(html, /lane-pend-bad/, "没有校验错：不画告警图标");
 });
 
-test("待决文件：等待不在（或没有巡检插件）时照旧显示 decide，组小签跟随同一口径，悬停说一并算进N", () => {
+test("待决文件：等待不在或没有巡检插件时仍取pending，事务组与直管同口径", () => {
   for (const w of [false, undefined]) {
     const { work, all } = pendWorld(w);
     const html = orchPart(ext.renderTable(board(all, work)));
-    assert.equal(chipN(ext.renderedDesk()), 5, `抬头 decide（patrol.waiting=${w}）`);
-    assert.equal(chipN(rowOf(html, 'data-ogrp="product"')), 2);
-    assert.equal(chipN(rowOf(html, 'data-ogrp="__direct"')), 3, `直管 = 段头5 - 官网与产品2（patrol.waiting=${w}）`);
+    assert.equal(chipN(ext.renderedDesk()), 3, `抬头pending（patrol.waiting=${w}）`);
+    assert.equal(chipN(rowOf(html, 'data-ogrp="product"')), 1);
+    assert.equal(chipN(rowOf(html, 'data-ogrp="__direct"')), 2, `直管=段头3-官网与产品1（patrol.waiting=${w}）`);
   }
 });
 
@@ -596,3 +596,30 @@ for (const index of [1, 2, 4]) {
     assert.deepEqual(metadata(), before);
   });
 }
+
+
+test("待决数恒取文件，未进卡的另显+N；等待状态与巡检插件均不改变两个数", () => {
+  for (const waiting of [true, false, undefined]) {
+    for (const locale of ["zh", "en"]) {
+      ctl.config.locale = locale;
+      try {
+        const { work, all } = pendWorld(waiting);
+        const html = orchPart(ext.renderTable(board(all, work)));
+        const desk = ext.renderedDesk();
+        assert.equal(ext.headDecideN(work.orch_digest), work.orch_digest.counts.pending);
+        assert.match(desk, locale === "zh" ? />待你决定3条</ : />3 to decide</);
+        assert.match(desk, /class="lane-decide lane-fresh"[^>]*title="[^"]+">\+2<\/span>/);
+        for (const [group, n] of [["product", 1], ["__direct", 2]] as const) {
+          const row = rowOf(html, `data-ogrp="${group}"`);
+          assert.match(row, new RegExp(locale === "zh" ? `>待你决定${n}条<` : `>${n} to decide<`));
+          assert.match(row, /class="lane-decide lane-fresh"[^>]*>\+1<\/span>/);
+        }
+        assert.match(desk, locale === "zh" ? /尚未进入待决文件/ : /not yet in the decision file/);
+      } finally { ctl.config.locale = "en"; }
+    }
+  }
+  const { work, all } = pendWorld(false, {}, { pending: 0, fresh: 2, decide: 2 });
+  ext.renderTable(board(all, work));
+  assert.equal(chipN(ext.renderedDesk()), 0);
+  assert.match(ext.renderedDesk(), /class="lane-decide lane-fresh"[^>]*>\+2<\/span>/, "没有待决卡仍显示未进卡事项");
+});

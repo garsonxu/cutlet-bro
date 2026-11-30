@@ -2,7 +2,7 @@
   "name": "cutlet-bro",
   "displayName": "%ext.displayName%",
   "description": "%ext.description%",
-  "version": "0.72.13",
+  "version": "0.74.4",
   "publisher": "cutletbro",
   "license": "MIT",
   "repository": {
@@ -14,7 +14,8 @@
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Visualization"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -370,5 +371,21 @@
   },
   "bugs": {
     "url": "https://github.com/garsonxu/cutlet-bro/issues"
-  }
+  },
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#2B1D10",
+    "theme": "dark"
+  },
+  "keywords": [
+    "claude",
+    "claude code",
+    "anthropic",
+    "sessions",
+    "dashboard",
+    "agents",
+    "status bar"
+  ],
+  "pricing": "Free",
+  "homepage": "https://github.com/garsonxu/cutlet-bro#readme"
 }

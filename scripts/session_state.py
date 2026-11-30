@@ -1151,7 +1151,7 @@ def set_done_many(session_ids: list, done: bool = True) -> int:
     return n
 
 
-_SID_ARG = re.compile(r"[0-9a-fA-F-]{4,36}")
+_SID_ARG = re.compile(r"[0-9a-fA-F-]{4,36}(?:\.c\d+)?")
 
 
 def resolve_session_id(arg: str) -> str:
@@ -1173,8 +1173,14 @@ def resolve_session_id(arg: str) -> str:
                 record = json.load(stream)
         except (OSError, ValueError):
             continue
-        if isinstance(record, dict) and record.get("engine") == "codex":
-            stems.add(os.path.basename(path)[:-5])
+        if not isinstance(record, dict):
+            continue
+        key = os.path.basename(path)[:-5]
+        resume = CONTINUE_REC_RE.fullmatch(os.path.basename(path))
+        if (record.get("engine") == "codex" or
+                resume and record.get("kind") == "continue" and record.get("parent")
+                and record.get("session") == resume[1]):
+            stems.add(key)
     # Reuse the board's verified native identity source. Manual cleanup also
     # applies to old threads outside the display window; it never edits a rollout.
     from native_rollouts import native_facts

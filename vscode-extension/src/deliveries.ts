@@ -29,6 +29,7 @@ export interface Delivery {
   group: string;
   group_name: string;
   source: "orch" | "session" | "offframe" | "unknown";
+  line_from?: "frame" | "index" | null;
   orch_decided: boolean;
   replied: boolean | null;  // null = 来源不在本帧，不知道
   ended: boolean;
@@ -40,6 +41,7 @@ export interface DeliveryBlock {
   pending: number;
   ended: number;
   partial?: boolean;
+  index?: { state: "ok" | "absent" | "bad"; at: number | null; resolved: number } | null;
   items: Delivery[];
   warnings: string[];
   error?: string;
@@ -128,7 +130,7 @@ function buckets(items: Delivery[], t: T): Bucket[] {
 }
 
 function source(x: Delivery, t: T): string {
-  if ((x.source === "orch" || x.source === "session") && x.line_title) return x.line_title;
+  if ((x.source === "orch" || x.source === "session" || x.line_from === "index") && x.line_title) return x.line_title;
   if (x.note) return x.note;
   return x.session ? t("dv.session", { s: x.session.slice(0, 8) }) : "";
 }
@@ -198,9 +200,11 @@ export function renderDeliv(d: DeliveryBlock | undefined, t: T, now: number = Da
   const older = live.filter((x) => now - x.at_ts > OLDER_SEC);
   const ended = d.items.filter((x) => x.ended);
   if (!d.items.length && !warns.length) return "";
+  const indexedAt = d.index?.state === "ok" && typeof d.index.at === "number" && Number.isFinite(d.index.at)
+    ? t("dv.indexAt", { at: new Date(d.index.at * 1000).toLocaleString() }) : "";
   const head = `<div class="dv-head"><span class="dv-ttl">${esc(t("dv.title"))}</span>`
     + `<span class="dv-cnt">${esc(d.pending > 0 ? t("dv.count", { n: d.pending }) : t("dv.empty"))}</span>`
-    + (d.partial ? `<i class="codicon codicon-info dv-info" title="${esc(t("dv.partial"))}"></i>` : "")
+    + (d.partial ? `<i class="codicon codicon-info dv-info" title="${esc(t("dv.partial", { at: indexedAt }))}"></i>` : "")
     + `<button class="dv-btn dv-x" data-act="delivToggle">${esc(t("dv.collapse"))}</button></div>`;
   const warnHtml = warns.length
     ? `<div class="dv-warn"><i class="codicon codicon-warning"></i>${esc(warns.length > 1 ? t("dv.warnMany", { n: warns.length, w: warns[0] }) : warns[0])}</div>` : "";

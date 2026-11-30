@@ -107,3 +107,26 @@ test("旧帧没有 ids：退回 [id]；标记只认本帧各行 ids 里的ID", a
   await ext.handleMessage({ action: "delivMark", ids: ["d-3", "d-2"], state: "void" });
   assert.deepEqual(calls, [["--deliveries-mark=d-3,d-2", "--deliveries-state=void", "--deliveries-root=/w/root"]]);
 });
+
+test("帧外已结束项仍按原分组折叠，显示索引线标题与简报时刻，旧帧继续可读", () => {
+  const fromIndex = item("d-index", { source: "offframe", line_from: "index", ended: true, replied: null,
+    line_title: "简报索引中的线标题" });
+  const d = block([item("d-live"), fromIndex], { pending: 1, ended: 1, partial: true,
+    index: { state: "ok", at: now - 100, resolved: 1 } });
+  const html = dv.renderDeliv(d, tt, now);
+  const endedStart = html.indexOf('data-dvsub="ended"');
+  assert.ok(endedStart > 0);
+  assert.ok(!html.slice(0, endedStart).includes('data-dvid="d-index"'));
+  const ended = html.slice(endedStart);
+  assert.match(ended, /aria-expanded="false"/);
+  assert.match(ended, /dv\.grpAway/);
+  assert.match(ended, /简报索引中的线标题/);
+  assert.match(ended, /data-dvid="d-index"/);
+  assert.doesNotMatch(ended, /dv\.replied/);
+  assert.ok(html.includes(new Date((now - 100) * 1000).toLocaleString()), "提示里的时间来自index.at");
+  assert.match(dv.renderDelivChip(d, tt), /dv\.chip\{&quot;n&quot;:1\}/);
+  for (const index of [undefined, null, { state: "absent", at: null, resolved: 0 }, { state: "bad", at: null, resolved: 0 }]) {
+    const legacy = dv.renderDeliv(block([item("d-live")], { partial: true, index }), tt, now);
+    assert.doesNotMatch(legacy, /Invalid Date|dv\.indexAt|undefined|null/);
+  }
+});

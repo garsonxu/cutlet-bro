@@ -1,4 +1,4 @@
-"""模型路由按天平滑选池的读数：`system_metrics.py --pool-day` 给 `tools/model_route.py` 的今日分池花费。
+"""模型路由严格先后选池的读数：`system_metrics.py --pool-day` 给 `tools/model_route.py` 的今日分池花费。
 
 分池规则只有 `pool_of` 一处（周估算与今日读数共用）；显式账号池行（台账里 `pool_id` 为null、前面没有出口池行）记账号池，
 不落入未归属 `?`。隔离同 test_route_pools.py：`CUTLET_MODEL_ROUTE` 指到 tmp，`_USAGE_CACHE` 进 tmp。
@@ -217,3 +217,133 @@ def test_cli_pool_day出错时也给一行可解析的JSON(env, monkeypatch, tmp
     assert r.returncode == 0
     d = json.loads(r.stdout.strip().splitlines()[-1])
     assert isinstance(d.get("pools"), dict)
+
+
+def test_registry_day_uses_beijing_0800_and_legacy_day_stays_unchanged(env, monkeypatch):
+    wk = env["base"]  # UTC周一00:00，即北京时间08:00
+    now = wk + DAY + 3 * 3600
+    monkeypatch.setattr(sm, "week_window", lambda: (wk - 8 * 3600, "Asia/Shanghai"))
+    _write(env["proj"], "routed", _rec("before-0800", wk + DAY - 1), _rec("after-0800", wk + DAY + 1))
+    _ledger(env["ledger"], (wk, "routed", "route:test"))
+    legacy = sm.day_pools(now)
+    assert legacy["day_start"] == wk + DAY - 8 * 3600
+    policy = env["ledger"].with_name("routes.json")
+    doc = json.loads(policy.read_text())
+    doc["pools"] = {"route:test": {"budget_usd": 1000}}
+    policy.write_text(json.dumps(doc))
+    registered = sm.day_pools(now)
+    assert registered["day_start"] == wk + DAY
+    assert registered["usd"]["route:test"] == pytest.approx(legacy["usd"]["route:test"] / 2)
+
+
+@pytest.mark.parametrize("offset, expected", [(-1, -7 * DAY), (0, 0), (8 * 3600 - 1, 0), (7 * DAY - 1, 0), (7 * DAY, 7 * DAY)])
+def test_registry_week_boundary_real_timestamps(env, monkeypatch, offset, expected):
+    monkeypatch.setenv("CUTLET_WEEK_TZ", "Asia/Shanghai")
+    assert sm.registry_week_start(env["base"] + offset) == env["base"] + expected
+
+
+def test_registry_week_and_pool_day_recount_records_at_fixed_boundary(env, monkeypatch):
+    wk, now = env["base"], env["base"] + 4 * 3600
+    monkeypatch.setattr(sm, "week_window", lambda: (wk - 8 * 3600, "Asia/Shanghai"))
+    monkeypatch.setattr(sm, "_billing_call", lambda *a: None)
+    policy = env["ledger"].with_name("routes.json")
+    doc = json.loads(policy.read_text())
+    doc["pools"] = {"account": {}, "route:test": {"budget_usd": 1000}}
+    policy.write_text(json.dumps(doc))
+    for name in ["plain", "routed"]:
+        _write(env["proj"], name, _rec(name+"-before", wk-1), _rec(name+"-after", wk+1))
+    _ledger(env["ledger"], (wk-8*3600, "plain", None), (wk-8*3600, "routed", "route:test"))
+    legacy = sm.estimate_week_usage(None)
+    snap = {"estimated": True, "pool": "account", "budget_usd": 2000,
+            "week_cost_usd": legacy["cost_usd"], "week_pct": legacy["cost_usd"]/20,
+            "est_route_pools": legacy["route_pools"]}
+    monkeypatch.setattr(sm, "usage_snapshot", lambda: snap)
+    b = sm.week_pace(now=now, snapshot=snap, peers=lambda *a: (None, ""))["billing"]
+    assert b["week_start"] == wk
+    assert b["pools"]["account"]["cost_usd"] == pytest.approx(legacy["cost_usd"]/2)
+    assert b["pools"]["route:test"]["cost_usd"] == pytest.approx(legacy["route_pools"]["route:test"]["cost_usd"]/2)
+    monkeypatch.setattr(sm, "usage_snapshot", lambda: snap)
+    reading = sm.pool_day(now)
+    assert reading["day_start"] == wk
+    assert reading["pools"]["account"]["week_pct"] == round(b["pools"]["account"]["cost_usd"]/20, 1)
+    assert reading["pools"]["route:test"]["week_pct"] == round(b["pools"]["route:test"]["cost_usd"]/10, 1)
+
+
+@pytest.mark.parametrize("mode", ["missing", "raise"])
+def test_registry_lost_peer_marks_pool_incomplete_and_routing_keeps_legacy_pct(env, monkeypatch, mode):
+    """周界不同：对端按旧周界发布，固定周期下读不到（进missing或整次读失败）。它花过钱的池只剩本机那部分，
+    不能记成已知金额、不能给确定性预测；选池读数退回旧周界的合计（含对端），不拿部分花费判满。"""
+    import remote_source as rs
+    wk, now = env["base"], env["base"] + 4 * 3600
+    legacy_ws = wk - 8 * 3600
+    monkeypatch.setattr(sm, "week_window", lambda: (legacy_ws, "Asia/Shanghai"))
+    monkeypatch.setattr(sm, "_billing_call", lambda *a: None)
+    policy = env["ledger"].with_name("routes.json")
+    doc = json.loads(policy.read_text())
+    doc["pools"] = {"account": {}, "route:test": {"budget_usd": 1000}}
+    policy.write_text(json.dumps(doc))
+    for name in ["plain", "routed"]:
+        _write(env["proj"], name, _rec(name+"-before", wk-1), _rec(name+"-after", wk+1))
+    _ledger(env["ledger"], (wk-8*3600, "plain", None), (wk-8*3600, "routed", "route:test"))
+    legacy = sm.estimate_week_usage(None)
+    snap = {"estimated": True, "pool": "account", "budget_usd": 2000,
+            "week_cost_usd": legacy["cost_usd"], "week_pct": legacy["cost_usd"]/20,
+            "est_route_pools": legacy["route_pools"]}
+    monkeypatch.setattr(sm, "usage_snapshot", lambda: snap)
+
+    def pool_week(ws, live, billing=False, billing_budget=None, **kw):
+        if ws != legacy_ws:
+            if mode == "raise":
+                raise OSError("synthetic bus unreadable")
+            return {"pool": "account", "pools": {}, "billing": {
+                "pools": {}, "missing": [{"env": "peer", "why": "synthetic other week", "ts": now}]}}, ""
+        acct = {"cost_usd": live["cost_usd"] + 50, "budget_usd": 2000, "pct": None, "since": ws,
+                "envs": {"": live["cost_usd"], "peer": 50}, "peer_usd": 50}
+        return {"pool": "account", "pools": {"account": acct}, "billing": {"pools": {"account": acct}}}, ""
+    monkeypatch.setattr(rs, "pool_week", pool_week)
+    pace = sm.week_pace(now=now)
+    b = pace["billing"]
+    assert b["week_start"] == wk
+    assert b["pools"]["account"]["cost_known"] is False and b["pools"]["account"]["pct"] is None
+    assert b["pools"]["account"]["forecast"] == "insufficient" and not b["pools"]["account"].get("registered_only")
+    assert b["pools"]["route:test"]["cost_known"] is not False, "对端没花过钱的池不受影响"
+    assert b["runway"]["basis"] == "insufficient" and b["runway"]["exhaust_at"] is None
+    assert b["account_week_pct"] is None
+    assert any("金额不完整" in w for w in b["why"])
+    assert pace["week_pct"] == round((legacy["cost_usd"] + 50) / 2000 * 100, 1)
+    reading = sm.pool_day(now)
+    floor = b["pools"]["account"]["floor_pct"]
+    assert reading["pools"]["account"]["week_pct"] == max(floor, pace["week_pct"]), "选池取旧周界合计与本机下界中大的"
+
+
+def test_registry_lost_peer_routing_floor_beats_fresh_legacy_week(env, monkeypatch):
+    """复核4172：北京时间周一00:00–08:00旧周界已换周、读数近0，固定周期本机部分是下界，选池不拿近0的数判没用。"""
+    import remote_source as rs
+    wk = env["base"]
+    legacy_ws = wk + 7 * 86400 - 8 * 3600
+    now = legacy_ws + 4 * 3600
+    monkeypatch.setattr(sm, "week_window", lambda: (legacy_ws, "Asia/Shanghai"))
+    monkeypatch.setattr(sm, "_billing_call", lambda *a: None)
+    policy = env["ledger"].with_name("routes.json")
+    doc = json.loads(policy.read_text())
+    doc["pools"] = {"account": {}, "route:test": {"budget_usd": 1000}}
+    policy.write_text(json.dumps(doc))
+    _write(env["proj"], "plain", _rec("plain-fixed", wk + 1))
+    _ledger(env["ledger"], (wk, "plain", None))
+    snap = {"estimated": True, "pool": "account", "budget_usd": 2000, "week_cost_usd": 0.0, "week_pct": 0.0}
+    monkeypatch.setattr(sm, "usage_snapshot", lambda: snap)
+
+    def pool_week(ws, live, billing=False, billing_budget=None, **kw):
+        if ws != legacy_ws:
+            return {"pool": "account", "pools": {}, "billing": {
+                "pools": {}, "missing": [{"env": "peer", "why": "synthetic other week", "ts": now}]}}, ""
+        acct = {"cost_usd": (live["cost_usd"] or 0) + 0.5, "budget_usd": 2000, "pct": None, "since": ws,
+                "envs": {"": live["cost_usd"] or 0, "peer": 0.5}, "peer_usd": 0.5}
+        return {"pool": "account", "pools": {"account": acct}, "billing": {"pools": {"account": acct}}}, ""
+    monkeypatch.setattr(rs, "pool_week", pool_week)
+    pace = sm.week_pace(now=now)
+    b = pace["billing"]
+    assert b["pools"]["account"]["cost_known"] is False
+    floor = b["pools"]["account"]["floor_pct"]
+    assert floor > pace["week_pct"], (floor, pace["week_pct"])
+    assert sm.pool_day(now)["pools"]["account"]["week_pct"] == floor

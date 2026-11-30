@@ -379,6 +379,7 @@ def test_real_bill_local_still_gets_account_and_exit_bars_without_adding_peers(m
 
 
 def test_week_pace_real_bill_snapshot_forwards_account_pool_to_display_view(monkeypatch):
+    monkeypatch.setenv("CUTLET_MODEL_ROUTE", "")
     seen = {}
     def peers(ws, live):
         seen.update(live)
@@ -390,3 +391,319 @@ def test_week_pace_real_bill_snapshot_forwards_account_pool_to_display_view(monk
     got = sm.week_pace(now=86400, snapshot=snap, peers=peers)
     assert seen["account_pool"] == "account" and seen["by_pool"]["route:exit"]["cost_usd"] == 1319.1
     assert got["route_pools"]["route:exit"]["cost_usd"] == 1319.1
+
+
+@pytest.fixture()
+def registry_case(env, monkeypatch):
+    """登记表、读数和时钟均为合成输入；保留真实model_route校验。"""
+    base = 1795392000.0
+    now = base + 6 * 86400 + 3.75 * 3600
+    monkeypatch.setattr(sm, "week_window", lambda: (base, "Asia/Shanghai"))
+    policy = env["ledger"].parent / "routes.json"
+    doc = json.loads(policy.read_text())
+    first = doc["routes"][0]
+    first.update(id="lines", pool_id="route:one", weekly_budget_usd=2000)
+    second = {**first, "id": "orch", "scope": "session", "session_ids": ["orchestrator"], "pool_id": "route:two"}
+    third = {**first, "id": "reserve", "scope": "standby", "pool_id": "route:three", "weekly_budget_usd": 200}
+    doc.update(pools={"account": {"label": "本人"}, "route:one": {"budget_usd": 2000},
+                      "route:two": {"budget_usd": 2000}, "route:three": {"budget_usd": 200, "shared": True}},
+               routes=[first, second, third], balance={"overflow": ["reserve"]})
+    policy.write_text(json.dumps(doc))
+    snap = {"estimated": False, "week_pct": 100.4, "week_cost_usd": 2008.01, "budget_usd": 2000,
+            "est_account_pool": "account", "est_route_pools": {"route:one": {"cost_usd": 1570, "since": base},
+            "route:two": {"cost_usd": 8.85, "since": now - 2640}}}
+    def peers(ws, live):
+        pools = {"account": {"cost_usd": 2008.01, "budget_usd": 2000, "pct": 100.4, "envs": {"me": 2008.01}, "since": base}}
+        pools.update({p: {**v, "budget_usd": 2000, "pct": v["cost_usd"]/20, "envs": {"me": v["cost_usd"]}}
+                      for p, v in snap["est_route_pools"].items()})
+        return {"billing": {"pools": pools}}, ""
+    day = {"day_start": base + 6 * 86400, "at": now, "pools": {
+        "account": {"day_usd": 0}, "route:one": {"day_usd": 163.95}, "route:two": {"day_usd": 8.85}}}
+    monkeypatch.setattr(sm, "pool_day", lambda **kw: day)
+    _ledger(env["ledger"], (now-1200, "s1", "route:one"), (now-600, "s1", "route:one"),
+            (now-400, "s2", "route:one"), (now-7200, "s3", "route:one"))
+    return now, snap, peers, policy, day
+
+
+def test_registry_all_pools_metadata_and_runway(registry_case):
+    now, snap, peers, _, _ = registry_case
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert list(b["pools"]) == ["account", "route:one", "route:two", "route:three"]
+    assert [v["order"] for v in b["pools"].values()] == [0, 1, 2, 3]
+    assert b["pools"]["account"]["label"] == "本人"
+    assert b["pools"]["route:three"]["registered_only"] is True
+    assert b["pools"]["route:three"]["day_usd"] is None
+    assert b["pools"]["route:one"]["who"] == {"kind": "container", "sessions_1h": 2, "overflow_rank": None}
+    assert b["pools"]["route:two"]["who"]["kind"] == "orchestrator"
+    assert b["pools"]["route:three"]["who"]["overflow_rank"] == 1
+    assert b["runway"]["order"] == ["account", "route:one", "route:three"]
+    rate = 163.95 / 3.75 * 24 + 200 / 7
+    assert b["runway"]["basis"] == "rate"
+    assert b["runway"]["exhaust_at"] == pytest.approx(now + 630 / rate * 86400, abs=1)
+    assert b["pools"]["route:two"]["forecast"] == "enough"
+    assert not {"total", "remaining_usd", "budget_usd"}.intersection(b["runway"])
+
+
+@pytest.mark.parametrize("change,reason", [({"status": "paused"}, "已暂停"), ({"status": "retired"}, "已停用"),
+    ({"from": "2099-01-01T08:00+08:00"}, "未到可用时间窗"), ({"until": "2020-01-01T08:00+08:00"}, "已过可用时间窗")])
+def test_registry_skips_off_pools_without_renumbering(registry_case, change, reason):
+    now, snap, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"]["route:one"].update(change)
+    policy.write_text(json.dumps(doc))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert b["runway"]["order"] == ["account", "route:three"]
+    assert {"pool_id": "route:one", "why": reason} in b["runway"]["skipped"]
+    assert b["pools"]["route:three"]["order"] == 3
+
+
+def test_registry_error_is_explicit(registry_case):
+    now, snap, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"]["route:one"]["status"] = "broken"
+    policy.write_text(json.dumps(doc))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert "status" in b["registry_error"]
+
+
+def test_registry_unknown_budget_makes_runway_insufficient(registry_case):
+    now, snap, peers, _, _ = registry_case
+    snap["budget_usd"] = None
+    snap["week_pct"] = None
+    def unknown(ws, live):
+        res, why = peers(ws, live)
+        res["billing"]["pools"]["account"]["budget_usd"] = None
+        return res, why
+    b = sm.week_pace(now=now, snapshot=snap, peers=unknown)["billing"]
+    assert b["runway"]["basis"] == "insufficient" and b["runway"]["exhaust_at"] is None
+
+
+def test_no_registry_preserves_exact_legacy_json(env, monkeypatch):
+    monkeypatch.setattr(sm, "_billing_call", lambda *a: None)
+    monkeypatch.setattr(sm, "week_window", lambda: (1795392000, "Asia/Shanghai"))
+    monkeypatch.setattr(rs, "pool_provenance", lambda *a, **kw: {})
+    snap = {'estimated': False, 'week_pct': 5, 'week_cost_usd': 100, 'budget_usd': 2000, 'est_account_pool': 'account'}
+    billing = {'pools': {'account': {'cost_usd': 100, 'budget_usd': 2000, 'pct': 5, 'envs': {'me': 100}}}}
+    got = sm.week_pace(now=1795478400, snapshot=snap, peers=lambda ws, live: ({"billing": billing}, ""))
+    assert json.dumps(got, ensure_ascii=False) == '{"pace": 0.35, "week_pct": 5, "frac": 0.143, "since": 1795392000, "week_start": 1795392000, "week_cost_usd": 100, "budget_usd": 2000, "budget_source": null, "estimated": false, "pool": null, "pool_provenance": {}, "billing": {"pools": {"account": {"cost_usd": 100, "budget_usd": 2000, "pct": 5, "envs": {"me": 100}}}}}'
+
+
+def test_registry_forecast_uses_fastest_rate_for_short_history(monkeypatch):
+    wk = 1795392000.0
+    monkeypatch.setattr(sm, "week_window", lambda: (wk, "Asia/Shanghai"))
+    now = wk + 6 * 86400 + 3 * 3600
+    fresh = {"budget_usd": 2000, "cost_usd": 8.85, "day_usd": 8.85, "since": now - 2640}
+    sm.pool_forecast(fresh, wk, now)
+    assert fresh["forecast"] == "enough" and fresh["rate_usd_day"] == pytest.approx(8.85 / 2640 * 86400)
+    fast = {"budget_usd": 200, "cost_usd": 100, "day_usd": 100, "since": now - 1800}
+    sm.pool_forecast(fast, wk, now)
+    assert fast["forecast"] == "starting" and fast["rate_usd_day"] == 4800
+    fast["since"] = wk
+    sm.pool_forecast(fast, wk, now)
+    assert fast["forecast"] == "runs_out" and fast["rate_usd_day"] == 800
+    fast["until"] = now + 60
+    sm.pool_forecast(fast, wk, now)
+    assert fast["forecast"] == "runs_out", "until不改变剩余/速率公式，到期状态独立判断"
+
+
+def test_registry_missing_ledger_and_day_are_null(registry_case, monkeypatch):
+    now, snap, peers, policy, _ = registry_case
+    policy.with_name("sessions.jsonl").unlink()
+    monkeypatch.setattr(sm, "pool_day", lambda **kw: (_ for _ in ()).throw(OSError("synthetic unavailable")))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert all(v["who"]["sessions_1h"] is None and v["day_usd"] is None for v in b["pools"].values())
+    assert b["pools"]["route:one"]["rate_usd_day"] == pytest.approx(2000 / 7), "已知上限仍能补速率"
+    assert b["runway"]["basis"] == "insufficient", "台账不可读时未接入池的已用未知，不能假设完整余额"
+
+
+def test_registry_billing_window_filters_week_and_day_spend(env, monkeypatch):
+    ts = env["ts"]
+    monkeypatch.setattr(sm, "week_window", lambda: (ts-86400, "Asia/Shanghai"))
+    policy = env["ledger"].parent / "routes.json"
+    doc = json.loads(policy.read_text())
+    doc["pools"] = {"account": {}, "route:test": {"budget_usd": 1000, "from": "2026-09-03T00:00:00+00:00"}}
+    policy.write_text(json.dumps(doc))
+    _ledger(env["ledger"], (ts-3600, "routed", "route:test"))
+    _write(env["proj"], "routed", _rec("before", "2026-09-02T23:59:00Z"), _rec("after"))
+    est = sm.estimate_week_usage(None)
+    day = sm.day_pools(ts+3600)
+    assert est["route_pools"]["route:test"]["cost_usd"] == day["usd"]["route:test"] > 0
+    assert est["route_pools"]["route:test"]["since"] == ts  # 起算点进估算缓存口径的断言在test_pool_ledger.py
+    doc["pools"]["route:test"].pop("from")
+    policy.write_text(json.dumps(doc))
+    full = sm.estimate_week_usage(None)
+    assert full["route_pools"]["route:test"]["cost_usd"] == pytest.approx(2 * est["route_pools"]["route:test"]["cost_usd"], abs=.02)
+    assert est["by_session"] == full["by_session"], "池起算时间不能截掉会话本周金额"
+
+
+
+def test_registry_session_route_uses_local_display_name(registry_case, env):
+    now, snap, peers, _, _ = registry_case
+    _write(env["proj"], "orchestrator", {"type": "custom-title", "sessionId": "orchestrator", "customTitle": "Synthetic named session"},
+           {"type": "user", "timestamp": "2026-11-29T03:00:00Z", "message": {"role": "user", "content": "Synthetic task"}})
+    got = sm.week_pace(now=now, snapshot=snap, peers=peers)
+    assert got["billing"]["pools"]["route:two"]["who"]["kind"] == "Synthetic named session"
+
+
+
+def test_registry_unknown_account_spend_does_not_invent_runway(registry_case):
+    now, snap, peers, _, _ = registry_case
+    snap.pop("est_account_pool")
+    def unknown(ws, live):
+        res, why = peers(ws, live)
+        res["billing"]["pools"].pop("account")
+        res["billing"]["unattributed"] = {"cost_usd": 2008.01, "envs": {"me": 2008.01}, "why": ["Synthetic unknown account"]}
+        return res, why
+    b = sm.week_pace(now=now, snapshot=snap, peers=unknown)["billing"]
+    assert b["pools"]["account"]["registered_only"] is True
+    assert b["runway"]["basis"] == "insufficient" and b["runway"]["exhaust_at"] is None
+
+
+def test_registry_error_without_usage_snapshot_still_surfaces(registry_case, monkeypatch):
+    now, _, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"]["route:one"]["status"] = "broken"
+    policy.write_text(json.dumps(doc))
+    monkeypatch.setattr(sm, "_pool_diagnostics", lambda: {})
+    got = sm.week_pace(now=now, snapshot={}, peers=peers)
+    assert "status" in got["billing"]["registry_error"]
+
+
+
+def test_registry_metadata_keeps_budget_merged_by_routes(registry_case):
+    now, snap, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"]["route:one"].pop("budget_usd")
+    policy.write_text(json.dumps(doc))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert b["pools"]["route:one"]["budget_usd"] == 2000
+    assert b["runway"]["basis"] == "rate"
+
+
+def test_review_registry_period_ignores_legacy_midnight(registry_case, monkeypatch):
+    now, snap, peers, _, day = registry_case
+    wk = day["day_start"] - 6 * 86400
+    monkeypatch.setattr(sm, "week_window", lambda: (wk - 8 * 3600, "Asia/Shanghai"))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert b["week_start"] == wk
+    # 北京时间周一04:00耗尽，仍然早于08:00重置；不能按00:00判够用。
+    clock = wk + 6 * 86400 + 18 * 3600
+    v = {"budget_usd": 2000, "cost_usd": 1800, "day_usd": 1800, "since": wk}
+    sm.pool_forecast(v, b["week_start"], clock)
+    assert v["forecast"] == "runs_out"
+    assert v["exhaust_at"] == clock + 2 * 3600
+
+
+def test_review_shifted_week_real_bill_is_unknown_not_relabelled(registry_case, monkeypatch):
+    """实报账单只有接口自己的weekly周期：周界不同时核不了是否等于固定周期，账号池记未知、停预测，不改标成固定周期。"""
+    now, snap, peers, _, day = registry_case
+    wk = day["day_start"] - 6 * 86400
+    monkeypatch.setattr(sm, "week_window", lambda: (wk - 8 * 3600, "Asia/Shanghai"))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    account = b["pools"]["account"]
+    assert account["cost_known"] is False and account["pct"] is None
+    assert account["forecast"] == "insufficient" and account["exhaust_at"] is None
+    assert b["account_week_pct"] is None
+    assert b["runway"]["basis"] == "insufficient" and b["runway"]["exhaust_at"] is None
+
+
+def test_review_shifted_week_real_bill_without_pool_is_not_unattributed(registry_case, monkeypatch):
+    """复核4172：账号池没识别出来时，周期核不了的实报金额也不当本周期花费进未归属。"""
+    now, snap, peers, _, day = registry_case
+    wk = day["day_start"] - 6 * 86400
+    monkeypatch.setattr(sm, "week_window", lambda: (wk - 8 * 3600, "Asia/Shanghai"))
+    snap = {k: v for k, v in snap.items() if k not in ("pool", "est_account_pool")}
+    snap.update(estimated=False, week_cost_usd=123.0)
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert not (b.get("unattributed") or {}).get("cost_usd")
+    assert any("未计入本周期" in w for w in b.get("why") or [])
+    assert b["account_week_pct"] is None and b["runway"]["basis"] == "insufficient"
+
+
+def test_review_missing_billing_uses_known_local_spend(registry_case):
+    now, snap, _, _, _ = registry_case
+    b = sm.week_pace(now=now, snapshot=snap, peers=lambda *a: (None, ""))["billing"]
+    assert b["pools"]["account"]["cost_usd"] == 2008.01
+    assert b["pools"]["route:one"]["cost_usd"] == 1570
+    assert not b["pools"]["route:one"].get("registered_only")
+
+
+def test_review_account_need_not_be_registered(registry_case):
+    now, snap, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"].pop("account")
+    policy.write_text(json.dumps(doc))
+    b = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert b["pools"]["account"]["order"] == 0
+    assert b["pools"]["account"]["day_usd"] == 0
+    assert b["pools"]["account"]["forecast"] != "insufficient"
+    assert b["runway"]["basis"] == "rate"
+
+
+def test_review_unreadable_local_cost_cannot_forecast_full_budget(registry_case):
+    now, snap, _, _, _ = registry_case
+    snap.pop("est_route_pools")
+    snap.pop("est_account_pool")
+    b = sm.week_pace(now=now, snapshot=snap, peers=lambda *a: (None, ""))["billing"]
+    assert b["runway"]["basis"] == "insufficient"
+    assert b["runway"]["exhaust_at"] is None
+    assert b["unattributed"]["cost_usd"] == 2008.01
+
+
+def test_review_retired_without_until_remembers_first_observation(registry_case):
+    now, snap, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"]["route:one"]["status"] = "retired"
+    policy.write_text(json.dumps(doc))
+    first = sm.week_pace(now=now, snapshot=snap, peers=peers)["billing"]
+    assert first["pools"]["route:one"]["retired_at"] == now
+    next_week = first["week_start"] + 7 * 86400
+    later = sm.week_pace(now=next_week + 60, snapshot=snap, peers=peers)["billing"]
+    assert later["pools"]["route:one"]["retired_at"] == now
+    assert later["pools"]["route:one"]["retired_at"] < later["week_start"]
+    doc["pools"]["route:one"]["status"] = "active"
+    policy.write_text(json.dumps(doc))
+    assert sm.week_pace(now=next_week+120, snapshot=snap, peers=peers)["billing"]["pools"]["route:one"].get("retired_at") is None
+
+
+
+def test_review_corrupt_retirement_history_is_not_reset(registry_case):
+    now, snap, peers, policy, _ = registry_case
+    doc = json.loads(policy.read_text())
+    doc["pools"]["route:one"]["status"] = "retired"
+    policy.write_text(json.dumps(doc))
+    sm.week_pace(now=now, snapshot=snap, peers=peers)
+    state = policy.with_name("pool-lifecycle.json")
+    assert state.is_file()
+    state.write_text("broken history")
+    b = sm.week_pace(now=now+60, snapshot=snap, peers=peers)["billing"]
+    assert "停用时间记录不可用" in b["error"]
+    assert state.read_text() == "broken history", "损坏状态不能覆盖成新的停用时间"
+
+
+
+def test_review_pool_day_account_pct_uses_known_peer_total(registry_case):
+    now, snap, peers, _, _ = registry_case
+    def with_peer(ws, live):
+        res, why = peers(ws, live)
+        res["billing"]["pools"]["account"]["cost_usd"] += 40
+        res["billing"]["pools"]["account"]["envs"]["peer"] = 40
+        return res, why
+    b = sm.week_pace(now=now, snapshot=snap, peers=with_peer)["billing"]
+    assert b["account_week_pct"] == round((2008.01 + 40) / 2000 * 100, 1)
+
+
+def test_review_from_keeps_pool_window_before_request_merge(env):
+    ts = env["ts"]
+    policy = env["ledger"].with_name("routes.json")
+    doc = json.loads(policy.read_text())
+    doc["pools"] = {"route:test": {"budget_usd": 1000, "from": "2026-09-03T00:00:00+00:00"}}
+    policy.write_text(json.dumps(doc))
+    _ledger(env["ledger"], (ts-3600, "routed", "route:test"))
+    _write(env["proj"], "routed", _rec("same", "2026-09-02T23:59:59Z"), _rec("same", "2026-09-03T00:00:01Z", tokens=2_000_000))
+    restricted = sm.estimate_week_usage(None)
+    doc["pools"]["route:test"].pop("from")
+    policy.write_text(json.dumps(doc))
+    full = sm.estimate_week_usage(None)
+    assert restricted["route_pools"]["route:test"]["cost_usd"] == full["route_pools"]["route:test"]["cost_usd"]
+    assert restricted["by_session"] == full["by_session"]

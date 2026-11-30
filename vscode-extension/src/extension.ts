@@ -316,8 +316,15 @@ export interface PoolSum {
   envs: Record<string, number>;
   exit_env?: string | null;
   stale?: { env: string; ts: number | null }[];
+  cost_known?: boolean; retired_at?: number | null; registered_only?: boolean; label?: string | null; order?: number; status?: string;
+  from?: number | null; until?: number | null; shared?: boolean; scope?: string; since?: number;
+  who?: { kind: string; sessions_1h: number | null; overflow_rank: number | null };
+  day_usd?: number | null; rate_usd_day?: number | null; exhaust_at?: number | null;
+  forecast?: "enough" | "starting" | "runs_out" | "insufficient";
 }
 export interface BillingView {
+  registry_error?: string; week_start?: number; at?: number;
+  runway?: { order: string[]; exhaust_at: number | null; basis: "rate" | "insufficient"; skipped: { pool_id: string; why: string }[] };
   pools?: Record<string, PoolSum>;
   unattributed?: { cost_usd: number; envs: Record<string, number>; why: string[] };
   /** 账号池里台账没登记的会话。 */
@@ -334,7 +341,7 @@ export interface EnvBoard {
   me: string;
   cells: EnvCell[];
   week: { week_cost_usd?: number | null; week_pct?: number | null; peer_cost_usd?: number; peer_why?: string;
-          pool?: string | null; pools?: Record<string, PoolSum>; budget_usd?: number | null; billing?: BillingView };
+          pool?: string | null; pools?: Record<string, PoolSum>; budget_usd?: number | null; budget_source?: string | null; billing?: BillingView };
 }
 
 /** 本机显示计数，Python与环境快照的running_lines同形；null表示采集失败。 */
@@ -576,8 +583,7 @@ const STR: Record<Lang, Record<string, string>> = {
     "lane.decidePickAsks": "清单里的事打开编排会话回答；新冒出来的线打开回报，会话打开会话",
     "lane.askDesc": "清单 · {n}个会话", "lane.askDescPr": "清单 · PR #{p}", "lane.askRecommend": "推荐：{r}",
     "lane.decideTipPending": "待决文件里{a}件（{w}改过）{f}。点开先列待决文件里的事：选一件在编辑器里定位到它，行尾按钮打开编排会话回答；再列新冒出来的线与会话",
-    "lane.freshWait": "；另有{b}条等编排会话先看",
-    "lane.freshAway": "；另有{b}条新冒出来的等拍板（编排会话不在岗，一并算进{n}条）",
+    "lane.fresh": "另有{b}条等拍板的线或会话尚未进入待决文件，由编排会话先处理，不计入待决件数",
     "lane.decidePickPending": "待决文件里的事：选一件在编辑器里定位到它，行尾按钮打开编排会话回答；新冒出来的线打开回报，会话打开会话",
     "lane.pendOpenAll": "打开待你决定全文",
     "lane.pendAge": "挂了{d}天", "lane.pendSess": "{n}个会话", "lane.pendPr": "PR #{p}",
@@ -602,11 +608,12 @@ const STR: Record<Lang, Record<string, string>> = {
     "dv.count": "待看{n}件",
     "dv.empty": "暂无待看",
     "dv.collapse": "收起",
-    "dv.partial": "看板按条数上限或时间窗截取了会话，部分来源会话不在看板上，其交付的线标题与是否回过话未知",
+    "dv.partial": "看板按条数上限或时间窗截取了会话。来源会话不在看板上的，按最近一份正式简报{at}认出已结束的线不计入待看，其余照计；是否回过话未知。",
+    "dv.indexAt": "（{at}）",
     "dv.grpDirect": "总台直管",
     "dv.grpOther": "不归总台的会话",
     "dv.grpAway": "来源会话不在看板上",
-    "dv.grpAwayTip": "来源会话在别的环境里，或超出了看板的条数上限与时间窗。线标题与是否回过话未知，仍计入待看",
+    "dv.grpAwayTip": "来源会话在别的环境里，或超出了看板的条数上限与时间窗。可从本机最近一份正式简报认出线标题；认出已结束的线不计入待看，其余照计。是否回过话未知。",
     "dv.grpUnknown": "来源不明",
     "dv.grpUnknownTip": "台账未记录来源会话（推送时未取得会话ID），仍计入待看",
     "dv.allSeen": "都看过了",
@@ -723,6 +730,55 @@ const STR: Record<Lang, Record<string, string>> = {
     "bar.realTip": "真账单（账单来源报的，不是估算）\n\n{weekLine}\n请求 {req} 次 · 今日 ${today}\n本周拆分：{split}\n\n{stale}看板本地缓存 120s，账单来源自己可能另有缓存——所以这个数可能比账单侧滞后几分钟，属正常。",
     // 悬停里「本周」那一行。没有预算（budget_usd 为 null，0.36.0）时只写花费，不写预算与占比
     "bar.weekLine": "本周已用 ${cost} / 周上限 ${budget} = {pct}%\n{balance}",
+    "cost.unregisteredPool": "未登记池",
+    "cost.balanceUnknown": "余额未知",
+    "cost.personal": "本人",
+    "cost.alt": "备选{n}",
+    "cost.show": "展开明细",
+    "cost.hide": "收起明细",
+    "cost.enough": "够用到周一",
+    "cost.used": "已用完",
+    "cost.runsOut": "约{at}用完",
+    "cost.offline": "{n}分钟前失联",
+    "cost.offlineUnknown": "出口失联",
+    "cost.starting": "刚开始计费",
+    "cost.connecting": "接入中",
+    "cost.runway": "按使用顺序，约{at}全部用完",
+    "cost.runwayEnough": "按使用顺序，够用到周一",
+    "cost.configError": "路由配置错",
+    "cost.paused": "已暂停",
+    "cost.retired": "已停用",
+    "cost.expired": "已到期",
+    "cost.pending": "尚未开始",
+    "cost.unused": "未使用",
+    "cost.noSessions": "暂无会话",
+    "cost.container": "本容器的会话",
+    "cost.orchestrator": "编排会话",
+    "cost.overflow": "溢出第{n}位",
+    "cost.sessions": "（近1小时{n}个会话）",
+    "cost.over": "超${n}",
+    "cost.today": "今日${n}",
+    "cost.reset": "周一08:00重置（北京时间）",
+    "cost.count": "{n}个池：",
+    "cost.stateCount": "{n}个{state}",
+    "cost.restEnough": "其余够用到周一",
+    "cost.allEnough": "均够用到周一",
+    "cost.weekStarted": "本周刚开始",
+    "cost.asOfOffline": "金额截至失联时",
+    "cost.peers": "{n}个对端",
+    "cost.expiryDays": "{n}天后到期",
+    "cost.total": "本周已花{amount}",
+    "cost.resetShort": "周一8时重置",
+    "cost.h.runsOut": "{name}约{at}用完",
+    "cost.h.used": "{name}已用完",
+    "cost.h.state": "{name}{state}",
+    "cost.h.incomplete": "{name}读数不全",
+    "cost.totalTip": "本周各账号花费合计{amount}：各账号的周额度互不相通，这里只把花费相加",
+    "cost.partialTip": "有账号读数不全或快照过期，合计是下界",
+    "cost.ownLocalTip": "含本机${n}：本机认不出账号池的区，按本机账单算进本人账号",
+    "cost.missingEnvs": "{n}台未读到",
+    "envs.main": "主容器", "envs.wing": "{r}僚机",
+    "envs.loadTip": "各容器的工作负载，每台一行：状态点、名字、线槽、在跑条数、CPU与内存、到期\n线槽一格一条线：蓝是Claude Code，紫是Codex，灰格是还能接的；条数按颜色分写，「1+1/8」是Claude 1条、Codex 1条、上限8条\n状态点：绿是在线，空心是快照过期或还没有快照，黄是半小时内要闲置停机或锁定，红是已锁定\n钱按付钱的账号算，在上面的账号块",
     "bar.remaining": "剩余 ${amount}", "bar.overBudget": "超出 ${amount}",
     "bar.remainingMax": "剩余至多 ${amount}", "bar.overBudgetMin": "至少超出 ${amount}",
     "bar.budgetUnknown": "周上限未知",
@@ -808,6 +864,7 @@ const STR: Record<Lang, Record<string, string>> = {
     // 「环境」一行与顶栏合计
     "envs.label": "各环境", "envs.at": "快照·{at}", "envs.noSnap": "还没有快照", "envs.self": "本机", "envs.peer": "对端",
     "envs.selfShort": "本机",
+    "envs.selfLoadTip": "主容器（本机）{id}\nCPU {cpu} · 内存 {mem} · 磁盘 {disk}\n派线进程：Claude Code {c} + Codex {x}{cap}{codex}",
     "envs.labelTip": "每个环境一行：状态点、名字、计费池、线槽、在跑/可接、对端负载与到期、本周花费\n线槽一格一条线：蓝是Claude Code，紫是Codex，灰格是还能接的；快照过期的一行不画线槽，写快照是多久以前的，整行灰显\n状态点：绿在线，空心是快照过期或还没有快照，黄是半小时内要闲置停机或锁定，红是已锁定\n周额度按池算：本人账号是一个池，周上限取本人账单或已核实设置（US与EU共用）；每个模型出口另算一个池，额度由路由配置给出；{poolNote}\n池写「→账号」的那台没写计费池，钱按本机池算（可能多算）；池写「未知」、金额写「未计入」的本周一分没算进任何池",
     "envs.tip": "{who} {id}\n快照 {at}（每{every}分钟一次）{stale}\n线：Claude Code {c} + Codex {x}{cap}{codex}{load}{life}{stop}\n本周花费是它自己按自己的价目算的{est}{total}",
     "envs.est": "（估算）", "envs.staleTip": "\n超过三个心跳间隔没更新，读数可能已经过时",
@@ -1088,8 +1145,7 @@ const STR: Record<Lang, Record<string, string>> = {
     "lane.decidePickAsks": "list items open the orchestrator to answer; new lines open their report, sessions open the session",
     "lane.askDesc": "on the list · {n} sessions", "lane.askDescPr": "on the list · PR #{p}", "lane.askRecommend": "recommended: {r}",
     "lane.decideTipPending": "{a} items in the decision file (changed {w}){f}. The file's items come first when you open it: pick one to jump to it in the editor, or use the button at the end of its row to answer in the orchestrator session; then the new lines and sessions",
-    "lane.freshWait": "; {b} more turned up that the orchestrator looks at first",
-    "lane.freshAway": "; {b} more awaiting a decision turned up (the orchestrator is not waiting, so they count toward the {n})",
+    "lane.fresh": "Lines or sessions awaiting a decision: {b}. These are not yet in the decision file; the orchestrator handles them first, outside the decision count",
     "lane.decidePickPending": "file items jump to the item in the editor, the button at the end answers it in the orchestrator; new lines open their report, sessions open the session",
     "lane.pendOpenAll": "Open the full to-decide file",
     "lane.pendAge": "waiting {d} days", "lane.pendSess": "{n} sessions", "lane.pendPr": "PR #{p}",
@@ -1114,11 +1170,12 @@ const STR: Record<Lang, Record<string, string>> = {
     "dv.count": "{n} to review",
     "dv.empty": "nothing to review",
     "dv.collapse": "Collapse",
-    "dv.partial": "The board limited sessions by row count or time window, so some source sessions are not on it; line titles and replies for their deliveries are unknown",
+    "dv.partial": "The board limited sessions by row count or time window. For source sessions outside the frame, lines identified as finished using the latest formal brief{at} are not counted; the rest still count. Replies are unknown.",
+    "dv.indexAt": " ({at})",
     "dv.grpDirect": "Direct under the desk",
     "dv.grpOther": "Sessions outside the desk",
     "dv.grpAway": "Source session not on the board",
-    "dv.grpAwayTip": "The source session is on another environment, or beyond the board's row limit or time window. Line title and replies are unknown; still counted",
+    "dv.grpAwayTip": "The source session is on another environment, or beyond the board's row limit or time window. The latest formal brief on this machine can identify its line title. Lines identified as finished are not counted; the rest still count. Replies are unknown.",
     "dv.grpUnknown": "Unknown source",
     "dv.grpUnknownTip": "The ledger has no source session (no session ID at push time); still counted",
     "dv.allSeen": "Mark all reviewed",
@@ -1232,6 +1289,55 @@ const STR: Record<Lang, Record<string, string>> = {
     "bar.est": "est.", "bar.tzLocal": "this machine's timezone", "bar.estWhy.none": "no billing source is available", "bar.estWhy.failed": "the billing source is there, but this query failed (error or timeout)", "bar.estWhy.nodata": "the billing source answered, but its bill has no usage for this period yet — the week may have just reset, or billing may be lagging. Estimating from local transcripts until the bill posts",
     "bar.realTip": "Real bill (reported by the billing source, not an estimate)\n\n{weekLine}\n{req} requests · today ${today}\nThis week's split: {split}\n\n{stale}The board caches for 120s and the billing source may cache on its own too — so this can lag the bill by a few minutes. That's expected.",
     "bar.weekLine": "Used this week ${cost} / weekly limit ${budget} = {pct}%\n{balance}",
+    "cost.unregisteredPool": "Unregistered pool",
+    "cost.balanceUnknown": "Balance unknown",
+    "cost.personal": "Own",
+    "cost.alt": "Alt {n}",
+    "cost.show": "Show details",
+    "cost.hide": "Hide details",
+    "cost.enough": "Enough until Monday",
+    "cost.used": "Used up",
+    "cost.runsOut": "Runs out around {at}",
+    "cost.offline": "Offline for {n} min",
+    "cost.offlineUnknown": "Exit offline",
+    "cost.starting": "Billing just started",
+    "cost.connecting": "Connecting",
+    "cost.runway": "In usage order, runs out around {at}",
+    "cost.runwayEnough": "In usage order, enough until Monday",
+    "cost.configError": "Routing config error",
+    "cost.paused": "Paused",
+    "cost.retired": "Retired",
+    "cost.expired": "Expired",
+    "cost.pending": "Not started",
+    "cost.unused": "Unused",
+    "cost.noSessions": "No sessions",
+    "cost.container": "Sessions in this container",
+    "cost.orchestrator": "Orchestrator",
+    "cost.overflow": "Overflow #{n}",
+    "cost.sessions": " ({n} sessions in 1h)",
+    "cost.over": "${n} over",
+    "cost.today": "Today ${n}",
+    "cost.reset": "Resets Mon 08:00 (Beijing time)",
+    "cost.count": "{n} pools: ",
+    "cost.stateCount": "{n} {state}",
+    "cost.restEnough": "Others have enough until Monday",
+    "cost.allEnough": "All have enough until Monday",
+    "cost.weekStarted": "Week just started",
+    "cost.asOfOffline": "Amount as of disconnection",
+    "cost.peers": "{n} peers",
+    "cost.expiryDays": "Expires in {n} days",
+    "cost.total": "{amount} this week",
+    "cost.resetShort": "resets Mon 08:00",
+    "cost.h.runsOut": "{name} runs out ~{at}",
+    "cost.h.used": "{name} used up",
+    "cost.h.state": "{name} {state}",
+    "cost.h.incomplete": "{name} reading incomplete",
+    "cost.totalTip": "Spend across all accounts this week: {amount}. Each account has its own weekly allowance; this only adds up spend",
+    "cost.partialTip": "Some accounts have incomplete or stale readings, so the total is a lower bound",
+    "cost.ownLocalTip": "Includes ${n} from this env: its account region is not recognised, so it is counted to your own account from this env's bill",
+    "cost.missingEnvs": "{n} envs unread",
+    "envs.main": "main", "envs.wing": "{r} peer",
+    "envs.loadTip": "Workload per container, one row each: status dot, name, line slots, running lines, CPU and memory, lockdown\nOne slot per line: blue is Claude Code, purple is Codex, a grey slot is still free; counts are split by colour, so 1+1/8 is 1 Claude line and 1 Codex line out of 8\nStatus dot: green online, hollow for a stale or missing snapshot, yellow when it idles out or locks within half an hour, red once locked\nSpend is counted per paying account, in the account block above",
     "bar.remaining": "Remaining ${amount}", "bar.overBudget": "Over budget ${amount}",
     "bar.remainingMax": "At most ${amount} remaining", "bar.overBudgetMin": "At least ${amount} over budget",
     "bar.budgetUnknown": "Weekly limit unknown",
@@ -1311,6 +1417,7 @@ const STR: Record<Lang, Record<string, string>> = {
     "bar.spend": "week spend",
     "envs.label": "envs", "envs.at": "snap {at}", "envs.noSnap": "no snapshot yet", "envs.self": "This environment",
     "envs.peer": "Peer", "envs.selfShort": "this env",
+    "envs.selfLoadTip": "Main container (this env) {id}\nCPU {cpu} · RAM {mem} · disk {disk}\nDispatched processes: Claude Code {c} + Codex {x}{cap}{codex}",
     "envs.labelTip": "One row per environment: status dot, name, billing pool, line slots, running/usable, peer load and lockdown, week spend\nOne slot per line: blue is Claude Code, purple is Codex, a grey slot is still free; a stale row shows how old its snapshot is instead of slots and is greyed out\nStatus dot: green online, hollow for a stale or missing snapshot, yellow when it idles out or locks within half an hour, red once locked\nThe weekly allowance is counted per pool: your own account is one pool with a weekly limit from your bill or verified setting (shared by US and EU); each model exit is a pool of its own, with the allowance set in the route config; {poolNote}\nA pool shown as →Account means the environment reports no billing pool and its spend is counted in this environment's pool (may overcount); n/a with uncounted means none of its spend is in any pool this week",
     "envs.tip": "{who} {id}\nSnapshot {at} (every {every} min){stale}\nLines: Claude Code {c} + Codex {x}{cap}{codex}{load}{life}{stop}\nWeek spend is computed by that environment with its own price table{est}{total}",
     "envs.est": " (estimate)", "envs.staleTip": "\nNot updated for more than three heartbeats; the readings may be out of date",
@@ -2986,10 +3093,9 @@ function ogToggle(seg: string, hover = ""): { attrs: string; chev: string } {
 export function pendingOf(dg: OrchDigest | undefined): OrchPendingDoc | undefined {
   return dg?.pending && typeof dg.counts?.pending === "number" ? dg.pending : undefined;
 }
-/** 小签显示哪个数（0.47.0）：有待决文件、编排会话的等待挂着时显示 pending（新冒出来的是编排会话手上的活，不加进N）；
- *  等待不在（编排会话不在岗）、没有巡检插件（没有 patrol）、没有待决文件时照旧 decide，多报不少报。口径只在后端，这里只选。 */
+/** 有待决文件时恒取pending，与简报同数；新冒出来的等拍板另显+N。没有待决文件沿用decide。 */
 export function decideByPending(dg: OrchDigest | undefined): boolean {
-  return !!dg?.patrol?.waiting && typeof dg?.counts?.pending === "number";
+  return typeof dg?.counts?.pending === "number";
 }
 /** 段头小签的N。 */
 export function headDecideN(dg: OrchDigest | undefined): number {
@@ -2997,14 +3103,20 @@ export function headDecideN(dg: OrchDigest | undefined): number {
   if (!c) return 0;
   return decideByPending(dg) ? c.pending as number : c.decide;
 }
-/** 组小签的N：等待挂着时取本组 pending；否则 decide，0.40.0的脚本没有 decide 时退回 asks。 */
+/** 组小签的N：有待决文件取本组pending；否则decide，0.40.0的脚本没有decide时退回asks。 */
 export function groupDecideN(g: OrchGroup, byPending: boolean): number {
   if (byPending && typeof g.pending === "number") return g.pending;
   return typeof g.decide === "number" ? g.decide : g.asks;
 }
-/** 悬停里「另有b条……」那半句（0.47.0）：等待挂着时说它们等编排会话先看（不在N里），不在时说一并算进N。b为0不写。 */
-function freshNote(b: number, waiting: boolean, n: number): string {
-  return b > 0 ? t(waiting ? "lane.freshWait" : "lane.freshAway", { b, n }) : "";
+/** 未进待决文件的等拍板：沿用后端fresh，旧摘要按decide与pending的差补出。 */
+function freshN(c: { fresh?: number; decide?: number; pending?: number }): number {
+  return Math.max(0, typeof c.fresh === "number" ? c.fresh : (c.decide || 0) - (c.pending || 0));
+}
+function freshNote(b: number): string {
+  return b > 0 ? (lang() === "zh" ? "；" : "; ") + t("lane.fresh", { b }) : "";
+}
+function freshChip(b: number, group?: string): string {
+  return b > 0 ? `<span class="lane-decide lane-fresh" data-act="orchDecide"${group === undefined ? "" : ` data-group="${esc(group)}"`} title="${esc(t("lane.fresh", { b }))}">+${b}</span>` : "";
 }
 /** 待决文件校验报错（0.47.0）：段头小签后面一个告警图标（写法同组配置错的 og-bad），悬停写第一条错，点了打开待决文件。
  *  N为0、小签不画时照样画：错是写文件的人要改的，不随件数藏起来。orch-brief.json 写坏（config_error）也算。 */
@@ -3021,9 +3133,9 @@ export function pendingBadIcon(dg: OrchDigest | undefined): string {
 function laneGroupHead(g: OrchGroup, ls: OrchLine[], ms: Session[], X: LaneCtx, dg?: OrchDigest): string {
   const dec = groupDecideN(g, decideByPending(dg));
   const a = typeof g.pending === "number" ? g.pending : 0;
+  const b = decideByPending(dg) ? freshN(g) : 0;
   const tip = pendingOf(dg)
-    ? t("lane.grpDecideTipPending", { n: dec, a, f: freshNote(typeof g.fresh === "number" ? g.fresh : Math.max(0, (g.decide ?? g.asks) - a),
-      !!dg?.patrol?.waiting, dec) }) : t("lane.grpDecideTip", { n: dec });
+    ? t("lane.grpDecideTipPending", { n: dec, a, f: freshNote(b) }) : t("lane.grpDecideTip", { n: dec });
   const badText = (g.bad || []).length ? t("lane.grpBad", { b: g.bad.join(lang() === "zh" ? "、" : ", ") }) : "";
   const bad = badText ? `<i class="codicon codicon-warning og-bad" title="${esc(badText)}"></i>` : "";
   // 金额口径与配置告警各自保留悬停说明，组行只写组名与折叠提示。
@@ -3031,7 +3143,7 @@ function laneGroupHead(g: OrchGroup, ls: OrchLine[], ms: Session[], X: LaneCtx, 
   return `<tr class="lane-head orch-grp" data-gid="${ORCH_GID}" data-ogrp="${esc(g.slug)}"${tg.attrs}>`
     + laneNodeCells(X.C, tg.chev + `<span class="lh-nm">${esc(g.name)}</span>`
       + nodeEngineSummary(ms)
-      + (dec > 0 ? `<span class="lane-decide" data-act="orchDecide" data-group="${esc(g.slug)}" title="${esc(tip)}">${esc(t("lane.decide", { n: dec }))}</span>` : "") + bad,
+      + (dec > 0 ? `<span class="lane-decide" data-act="orchDecide" data-group="${esc(g.slug)}" title="${esc(tip)}">${esc(t("lane.decide", { n: dec }))}</span>` : "") + freshChip(b, g.slug) + bad,
       laneNodeStats(ls, ms), laneCost(ms))
     + `</tr>`;
 }
@@ -3059,11 +3171,11 @@ function laneNodeCells(C: Cols, inner: string, st: { text: string; tip: string }
 }
 
 /** 总台直管节点：没有事务组的线和plan挂在它下面，画法同组。 */
-function laneDirectHead(entries: OrchLine[], ms: Session[], ddec: number, dtip: string, X: LaneCtx): string {
+function laneDirectHead(entries: OrchLine[], ms: Session[], ddec: number, dtip: string, X: LaneCtx, dfresh: number): string {
   const tg = ogToggle(ORCH_DIRECT, t("lane.directTip"));
   return `<tr class="lane-head orch-grp orch-direct" data-gid="${ORCH_GID}" data-ogrp="${ORCH_DIRECT}"${tg.attrs}>`
     + laneNodeCells(X.C, tg.chev + `<span class="lh-nm">${esc(t("lane.direct"))}</span>` + nodeEngineSummary(ms)
-      + (ddec > 0 ? `<span class="lane-decide" data-act="orchDecide" data-group="${ORCH_DIRECT}" title="${esc(dtip)}">${esc(t("lane.decide", { n: ddec }))}</span>` : ""),
+      + (ddec > 0 ? `<span class="lane-decide" data-act="orchDecide" data-group="${ORCH_DIRECT}" title="${esc(dtip)}">${esc(t("lane.decide", { n: ddec }))}</span>` : "") + freshChip(dfresh, ORCH_DIRECT),
       laneNodeStats(entries, ms), laneCost(ms))
     + `</tr>`;
 }
@@ -3332,17 +3444,15 @@ export function laneOrchDesk(D: LaneOrch, work: Work, X: LaneCtx): { desk: strin
   if (dbody.length) {
     const dEntries = sumLines.filter((x) => x.kind === "plan" ? homeOfId(x.work).slug === "" : !known.has(x.group || ""));
     const dms = [...directMs, ...[...waitingIds].filter((sid) => G.by.has(sid) && !planIds.has(sid)).map((sid) => G.by.get(sid)!), ...loose.flatMap((p) => p.ms)];
-    // 直管的「待你决定」= 段头那一个减去各组的（同一个口径：清单件数 + 没进清单的等拍板线与游离会话，组的只数本组；
-    // 等待挂着时两边都取待决文件的件数）
+    // 直管的待决与未进卡件数，各取段头总数减去各组的同类件数。
     const ddec = c ? Math.max(0, nHead - groupDec.reduce((x, y) => x + y, 0)) : 0;
+    const dfresh = decideByPending(dg) && c ? Math.max(0, freshN(c) - groups.reduce((k, g) => k + freshN(g), 0)) : 0;
     let dtip = t("lane.directDecideTip", { n: ddec });
     if (pendingOf(dg) && c) {
       const a = Math.max(0, (c.pending || 0) - groups.reduce((k, g) => k + (typeof g.pending === "number" ? g.pending : 0), 0));
-      const b = Math.max(0, (typeof c.fresh === "number" ? c.fresh : c.decide - (c.pending || 0))
-        - groups.reduce((k, g) => k + (typeof g.fresh === "number" ? g.fresh : 0), 0));
-      dtip = t("lane.directDecideTipPending", { n: ddec, a, f: freshNote(b, !!dg?.patrol?.waiting, ddec) });
+      dtip = t("lane.directDecideTipPending", { n: ddec, a, f: freshNote(dfresh) });
     }
-    parts.push(treeRows(tagNode(laneDirectHead(dEntries, dms, ddec, dtip, X), dId, rootId, "group", 0), "desk", 0));
+    parts.push(treeRows(tagNode(laneDirectHead(dEntries, dms, ddec, dtip, X, dfresh), dId, rootId, "group", 0), "desk", 0));
     parts.push(ogTag(dbody.join("\n"), ORCH_DIRECT));
   }
   const meta = c ? `<span class="lh-meta">${esc(t("lane.orchMeta", { n: c.lines, k: c.open }))}</span>` : "";
@@ -3350,7 +3460,7 @@ export function laneOrchDesk(D: LaneOrch, work: Work, X: LaneCtx): { desk: strin
   const blockedTip = [t("lane.redispatch"), ...blocked.map((x) => `${x.title || x.head}: ${x.blocker}`)].join("\n");
   const dispatch = blocked.length
     ? `<span class="lh-meta" title="${esc(blockedTip)}">${esc(t("lane.dispatchBlocked", { n: blocked.length }))}</span>` : "";
-  const decide = (c && nHead > 0 ? `<span class="lane-decide" data-act="orchDecide" title="${esc(decideTip(dg))}">${esc(t("lane.decide", { n: nHead }))}</span>` : "") + pendingBadIcon(dg);
+  const decide = (c && nHead > 0 ? `<span class="lane-decide" data-act="orchDecide" title="${esc(decideTip(dg))}">${esc(t("lane.decide", { n: nHead }))}</span>` : "") + freshChip(decideByPending(dg) && c ? freshN(c) : 0) + pendingBadIcon(dg);
   const ho = cur.handoff_ref || "";
   const lp = orchLedgerPath(ho);
   const target = lp && fs.existsSync(lp) ? lp : ho;
@@ -6523,8 +6633,7 @@ export async function claimWork(sid: string | undefined, toOrch: boolean): Promi
   void refresh();
 }
 
-/** 段头「待你决定N条」的悬停提示：有拍板清单时写清口径（件数 + 新冒出来的），没有照旧。
- *  有待决文件时（0.47.0）写文件里几件、什么时候改过，新冒出来的按编排会话的等待在不在分两种说（freshNote）。 */
+/** 段头「待你决定N条」的悬停：文件里的待决件数、修改时刻，以及另列的未进卡事项；没有待决文件沿用清单口径。 */
 export function decideTip(dg: OrchDigest | undefined): string {
   const c = dg?.counts;
   const pd = pendingOf(dg);
@@ -6532,7 +6641,7 @@ export function decideTip(dg: OrchDigest | undefined): string {
     const a = c.pending as number;
     const at = pd.mtime || dg?.asks?.at || 0;
     const b = typeof c.fresh === "number" ? c.fresh : Math.max(0, c.decide - a);
-    return t("lane.decideTipPending", { a, w: at ? fmtStamp(at, envTz()) : "?", f: freshNote(b, !!dg?.patrol?.waiting, headDecideN(dg)) });
+    return t("lane.decideTipPending", { a, w: at ? fmtStamp(at, envTz()) : "?", f: freshNote(b) });
   }
   if (!dg?.asks || typeof c?.asks !== "number") return t("lane.decideTip");
   const w = dg.asks.at ? fmtStamp(dg.asks.at, envTz()) : "?";
@@ -6864,10 +6973,10 @@ function budgetBalance(cost: number, budget: number | null, lowerBound = false):
 
 /** 一个池本周的小计：占比（后端没给就按预算算）、是否含过期快照（那样只是下界）、悬停提示（池内逐台）。
  *  「各环境」末行与顶栏分池条共用，两处的数与提示不会各算各的。 */
-function poolSumInfo(envs: EnvBoard, p: string, unknownBudget = false): { v: PoolSum; ps: string; pct: number | null; low: boolean; tip: string } {
+function poolSumInfo(envs: EnvBoard, p: string, unknownBudget = false, lowerBound?: boolean): { v: PoolSum; ps: string; pct: number | null; low: boolean; tip: string } {
   const stored = (billingView(envs)?.pools ?? envs.week.pools)![p], ps = poolShort(p) ?? "?";
   const v = unknownBudget ? { ...stored, budget_usd: null, pct: null } : stored;
-  const low = Object.keys(v.envs || {}).some((e) => { const c = envs.cells.find((x) => x.env === e); return !!c && !c.self && !!c.stale; });
+  const low = lowerBound ?? Object.keys(v.envs || {}).some((e) => { const c = envs.cells.find((x) => x.env === e); return !!c && !c.self && !!c.stale; });
   const pct = v.pct ?? (v.budget_usd ? 100 * v.cost_usd / v.budget_usd : null);
   const lines = Object.entries(v.envs || {}).map(([e, usd]) => {
     const cell = envs.cells.find((c) => c.env === e);
@@ -6954,14 +7063,33 @@ export function envState(c: EnvCell, now: number, live = false): "ok" | "stale" 
   return "ok";
 }
 
+/** 容器负载视图里一台的名字（0.74.0）：本机写「主容器」，对端写区名加「僚机」（US僚机、EU僚机），区读不到写环境ID前8位；
+ *  同区有两台以上对端时区名后接ID前4位区分。完整环境ID在行悬停里。 */
+export function envName(c: EnvCell, cells: EnvCell[]): string {
+  if (c.self) return t("envs.main");
+  // 去掉区名尾部的数字（us01→US）：逐字符扫，不用 /\d+$/（CodeQL：长串数字上多项式回溯）
+  const region = (r?: string | null) => {
+    if (!r) return "";
+    let i = r.length;
+    while (i > 0 && r.charCodeAt(i - 1) >= 48 && r.charCodeAt(i - 1) <= 57) i--;
+    return r.slice(0, i).toUpperCase();
+  };
+  const mine = region(c.run?.region);
+  if (!mine) return (c.env || "?").slice(0, 8);
+  const twins = cells.filter((x) => !x.self && region(x.run?.region) === mine).length;
+  return t("envs.wing", { r: mine }) + (twins > 1 ? "·" + (c.env || "?").slice(0, 4) : "");
+}
+
 /** 「各环境」一行：没配白名单（envs 为 null / undefined）回空串，
  * 顶栏与以前一样。每行是 状态点 · 名字 · 线槽 · 在跑/可接 · 对端负载（宽面板） · 对端到期 · 本周花费，靠 grid 列对齐，
  * 金额对齐右缘。本机一行在前：给了 `local` 就取看板此刻的读数（花费与顶栏同源、永不算过期），不写CPU（上面一行就是）、
  * 不写到期（右上角就是）；对端取环境文件，过期或还没有快照的一行在线槽处写快照时刻。名字后一列是计费区短名
  * ，金额是这台本周算进池的钱，一分都没进（`by_pool` 为空）的写「—」灰显。各行之后一行写
  * 按池小计（两个池以上才有，本机池在前，小条走 `tier()`）与线槽图例。版式与让位见 DESIGN.md 顶栏布局一节。 */
-export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now = Date.now() / 1000, local?: EnvLocal): string {
+export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now = Date.now() / 1000, local?: EnvLocal, load?: { wsl?: Wsl | null }): string {
   if (!envs || !envs.cells?.length) return "";
+  // 容器负载视图（0.74.0，登记表计费视图下传 `load`）：只讲容器在跑什么，不写计费池与金额；本机一行也写CPU、内存、磁盘
+  const compact = !!load;
   const n = (v: number | null | undefined) => v == null ? "—" : String(Math.round(v));
   // 快照写相对时刻（「快照·3天前」）：比日期好扫读，也不和到期日撞；绝对时刻在悬停里
   const ago = (ts: number) => { const d = Math.max(0, now - ts);
@@ -6979,7 +7107,7 @@ export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now
     const st = envState(c, now, live);
     const stale = st === "stale" || (!live && c.ts == null);
     const who = t(c.self ? "envs.self" : "envs.peer");
-    const name = c.self ? t("envs.selfShort") : (c.env || "?").slice(0, 8);
+    const name = compact ? envName(c, envs.cells) : c.self ? t("envs.selfShort") : (c.env || "?").slice(0, 8);
     const cap = envUsable(c);
     const used = dispatchedTotal({ claude: c.live_claude, codex: c.live_codex });
     const cc = used == null ? 0 : Math.round(c.live_claude!), cx = used == null ? 0 : Math.round(c.live_codex!);
@@ -7027,11 +7155,18 @@ export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now
       : (() => {
         const slots = Math.max(cap ?? 0, cc + cx);
         const cells = Array.from({ length: slots }, (_, i) => `<i class="${i < cc ? "sl-c" : i < cc + cx ? "sl-x" : "sl-free"}"></i>`);
+        // 容器负载视图分开写Claude与Codex的条数，颜色同线槽（0.74.0）：「6/6」全是Claude，「1+1/8」蓝1紫1
+        const split = compact ? (cc ? `<b class="n-c">${cc}</b>` : "") + (cc && cx ? "+" : "") + (cx ? `<b class="n-x">${cx}</b>` : "") + (cc + cx ? "" : "0")
+          : String(cc + cx);
         return `<span class="env-slots${hot ? " hot" : ""}">${cells.join("")}${hotHtml}</span>`
-          + `<span class="env-cnt${cap != null && cc + cx > cap ? " over" : ""}">${cc + cx}${cap == null ? "" : "/" + cap}</span>`;
+          + `<span class="env-cnt${cap != null && cc + cx > cap ? " over" : ""}">${split}${cap == null ? "" : "/" + cap}</span>`;
       })();
     // 对端负载（宽面板才显示）：过期的照画末次读数，条换成说明色
-    const load = `<span class="env-load">${c.self || c.ts == null ? "" : meter(t("bar.cpu"), c.cpu_pct, stale) + meter(t("bar.mem"), c.mem_pct, stale)}</span>`;
+    const w = load?.wsl;
+    const loadHtml = compact && c.self && w && w.mem_pct !== undefined
+      ? meter(t("bar.cpu"), w.cpu_pct, false) + meter(t("bar.mem"), w.mem_pct, false) + (w.disk_pct == null ? "" : meter(t("bar.disk"), w.disk_pct, false).replace('<span class="env-mini">', `<span class="env-mini env-disk t-${tier(w.disk_pct)}">`))
+      : c.self || c.ts == null ? "" : meter(t("bar.cpu"), c.cpu_pct, stale) + meter(t("bar.mem"), c.mem_pct, stale);
+    const loadSpan = `<span class="env-load">${loadHtml}</span>`;
     // 对端到期：按剩余天数分档；窄面板只留黄、红两档（同右上角那一格的让位）
     let lifeHtml = "", lifeTip = "";
     const expiresAt = c.expires_at ?? c.lockdown_at;
@@ -7049,9 +7184,13 @@ export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now
     }
     const noCx = !c.self && c.codex === false && !stale ? `<span class="env-nocx">${esc(t("envs.claudeOnly"))}</span>` : "";
     const life = `<span class="env-life">${lifeHtml}${noCx}</span>`;
-    const costHtml = `<span class="env-cost${est && cost != null && !out ? " est" : ""}${out ? " out" : ""}">${
+    const costHtml = compact ? "" : `<span class="env-cost${est && cost != null && !out ? " est" : ""}${out ? " out" : ""}">${
       out ? esc(t("envs.uncounted")) : cost == null ? "—" : "$" + cost.toFixed(2)}</span>`;
-    const tip = live
+    // 容器负载视图的悬停不写计费池与金额（钱在账号块），本机那行写此刻的CPU、内存、磁盘
+    const tip = live && compact
+      ? t("envs.selfLoadTip", { id: c.env || "?", c: n(c.live_claude), x: n(c.live_codex), cap: capTip, codex: codexTip,
+          cpu: pct(load?.wsl?.cpu_pct), mem: pct(load?.wsl?.mem_pct), disk: pct(load?.wsl?.disk_pct) })
+      : live
       ? t("envs.selfTip", { id: c.env || "?", c: n(c.live_claude), x: n(c.live_codex), cap: capTip, codex: codexTip,
           snap: c.ts == null ? "" : t("envs.selfSnap", { at: fmtStamp(c.ts, tz) }) }) + poolTip
       : c.ts == null ? t("envs.noSnapTip", { who, id: c.env || "?" })
@@ -7059,21 +7198,22 @@ export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now
           stale: stale ? t("envs.staleTip") : "", c: n(c.live_claude), x: n(c.live_codex), cap: capTip, codex: codexTip,
           load: c.self ? "" : t("envs.load", { cpu: pct(c.cpu_pct), mem: pct(c.mem_pct) }), life: lifeTip,
           stop: typeof c.stop_eta === "number" && c.stop_eta > now ? t("envs.stop", { at: fmtStamp(c.stop_eta, tz) }) : "",
-          est: c.estimated ? t("envs.est") : "", total: poolTip });
+          est: c.estimated && !compact ? t("envs.est") : "", total: compact ? "" : poolTip });
     const cls = ["env-row", stale ? "stale" : "", c.self ? "self" : ""].filter(Boolean).join(" ");
     if (!stale) slotted = true;
     const countTip = `\n${t("lines.criterion")}${used == null || stale ? "\n" + t("lines.unknown") : ""}`;
     // 按模型拆（0.63.2）：本机取看板此刻的拆分（同金额），对端取它快照里的；对端还没升级时没有这一段
     const modelTip = modelSplitTip(live ? local!.models : c.models, "envs.modelHead");
-    const runHtml = bill ? `<span class="env-name env-run" title="${esc(runTip(c))}"><span class="env-region">${esc(c.run?.region || "")} </span>${esc(name)}</span>`
+    const runHtml = bill && !compact ? `<span class="env-name env-run" title="${esc(runTip(c))}"><span class="env-region">${esc(c.run?.region || "")} </span>${esc(name)}</span>`
       : `<span class="env-name">${esc(name)}</span>`;
-    return `<span class="${cls}" title="${esc(tip + countTip + modelTip)}"><span class="env-st ${st}"></span>${runHtml}`
-      + `${poolHtml}${mid}${load}${life}${costHtml}</span>`;
+    const where = compact ? `\n${c.env || "?"}${c.run?.region ? " · " + c.run.region : ""}` : "";
+    return `<span class="${cls}" title="${esc(tip + where + countTip + (compact ? "" : modelTip))}"><span class="env-st ${st}"></span>${runHtml}`
+      + `${compact ? "" : poolHtml}${mid}${loadSpan}${life}${costHtml}</span>`;
   });
   // 末行：别的池本周的小计（本机池就是顶栏那根条，不重复；本机认不出池时全列）+ 线槽图例；放不下就折行。
   // 顶栏已经把各池都画成条时（`topbarPools`），池小计不再重复，这一行只剩线槽图例。
   const pools = bill?.pools ?? envs.week?.pools ?? {};
-  const keys = topbarPools(envs) ? [] : poolOrder(pools, envs.week?.pool).filter((p) => p !== envs.week?.pool);
+  const keys = compact || topbarPools(envs) ? [] : poolOrder(pools, envs.week?.pool).filter((p) => p !== envs.week?.pool);
   const sums = keys.map((p) => {
     const { v, ps, pct: pctV, low, tip } = poolSumInfo(envs, p);
     const bar = pctV == null ? "" : `<span class="env-meter"><span class="meter-fill ${tier(pctV)}" style="width:${Math.min(100, Math.max(0, pctV))}%"></span></span>`;
@@ -7083,6 +7223,8 @@ export function renderEnvRow(envs: EnvBoard | null | undefined, tz?: string, now
   });
   const legend = slotted ? `<span class="env-legend"><i class="sl-c"></i>${esc(t("envs.legendC"))}<i class="sl-x"></i>${esc(t("envs.legendX"))}</span>` : "";
   const foot = sums.length || legend ? `<span class="env-foot">${sums.join("")}${legend}</span>` : "";
+  if (compact) return `<div class="bar envs envs-load"><span class="bar-label" title="${esc(t("envs.loadTip"))}">${t("envs.label")}</span>`
+    + `<span class="env-grid env-load-grid">${rows.join("")}${foot}</span></div>`;
   return `<div class="bar envs"><span class="bar-label" title="${esc(t(bill ? "billing.envsTip" : "envs.labelTip", { poolNote: t(topbarPools(envs) ? "envs.poolNoteMulti" : "envs.poolNote") }))}">${t("envs.label")}</span>`
     + `<span class="env-grid${bill ? " billing-envs" : ""}">${bill ? `<span class="env-colhead-dot"></span><span class="env-colhead env-run">${esc(t("billing.runsOn"))}</span><span class="env-colhead env-bill">${esc(t("billing.billedTo"))}</span><span class="env-colhead-rest"></span>` : ""}${rows.join("")}${foot}</span></div>`;
 }
@@ -7127,11 +7269,169 @@ function envSumTip(envs: EnvBoard, localCost: number | null | undefined): string
   return t("bar.envSum", { lines: lines.join("\n"), why });
 }
 
+/** 登记表显示名与计费池ID分离；序号由后端保留停用池的位置。 */
+export function registeredPoolName(p: string, v: PoolSum): string {
+  if (p !== "account" && v.order == null) return t("cost.unregisteredPool");
+  return v.label || (p === "account" ? t("cost.personal") : t("cost.alt", { n: lang() === "zh" ? ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"][v.order || 0] || String(v.order) : String(v.order) }));
+}
+
+function costTime(at: number): string {
+  const d = new Date(at * 1000);
+  const parts = new Intl.DateTimeFormat(lang() === "zh" ? "zh-CN" : "en-US", { timeZone: "Asia/Shanghai", weekday: "short", hour: "2-digit", hourCycle: "h23" }).formatToParts(d);
+  const day = parts.find((p) => p.type === "weekday")!.value;
+  const hour = parts.find((p) => p.type === "hour")!.value;
+  return lang() === "zh" ? `${day}${Number(hour)}时` : `${day} ${hour}:00`;
+}
+
+type CostState = { key: string; tone: string; text: string; conclusion: string; balance: string };
+function registeredPoolLowerBound(p: string, v: PoolSum, envs: EnvBoard): boolean {
+  return !!v.shared || envs.cells.some((c) => c.route?.pool_id === p && c.route.alive === false || c.env === v.exit_env && c.stale)
+    || !!v.stale?.length || Object.keys(v.envs || {}).some((e) => envs.cells.some((c) => c.env === e && c.stale));
+}
+
+export function registeredPoolState(p: string, v: PoolSum, envs: EnvBoard, now: number): CostState {
+  const low = registeredPoolLowerBound(p, v, envs);
+  const balance = v.cost_known === false ? t("cost.balanceUnknown") : v.budget_usd == null ? t("bar.budgetUnknown")
+    : t(low ? "bar.remainingMax" : "bar.remaining", { amount: Math.max(0, v.budget_usd - v.cost_usd).toFixed(0) });
+  const state = (key: string, tone = "muted", text = t(`cost.${key}`), conclusion = text) => ({ key, tone, text, conclusion, balance });
+  if (v.status === "paused") return state("paused");
+  if (v.status === "retired") return state("retired");
+  if (v.until != null && now >= v.until) return state("expired");
+  if (v.from != null && now < v.from) return state("pending");
+  if (v.cost_known !== false && v.budget_usd != null && v.cost_usd >= v.budget_usd) return state("used", "danger");
+  const exit = v.exit_env ? envs.cells.find((c) => c.env === v.exit_env) : undefined;
+  const link = envs.cells.find((c) => c.route?.pool_id === p && c.route.alive === false);
+  if (p !== "account" && (exit?.stale || link)) {
+    const at = exit?.ts ?? v.stale?.find((c) => c.env === v.exit_env)?.ts;
+    return state("offline", "warn", at == null ? t("cost.offlineUnknown") : t("cost.offline", { n: Math.max(0, Math.floor((now - at) / 60)) }));
+  }
+  if (v.registered_only) return state("connecting");
+  // 金额未知（周期核不了、对端读数缺）：不显示部分金额，不说「刚开始计费」或「未使用」，也不拿部分花费判用完
+  if (v.cost_known === false) return state("costUnknown", "muted", t("cost.balanceUnknown"));
+  if (v.budget_usd == null) return state("unknown", "muted", `$${v.cost_usd.toFixed(2)} · ${t("bar.budgetUnknown")}`, t("bar.budgetUnknown"));
+  if (v.cost_usd === 0 && v.day_usd === 0) return state("unused");
+  if (!v.forecast || v.forecast === "starting" || v.forecast === "insufficient") return state("starting");
+  if (v.forecast === "runs_out" && v.exhaust_at != null) return state("runsOut", "warn", t("cost.runsOut", { at: costTime(v.exhaust_at) }));
+  return state("enough", "ok", balance, t("cost.enough"));
+}
+
+/** 本人账号这一支：后端认得出账号池就用它；本机账号那一支认不出池名时，后端把本机那部分整笔记进未归属
+ *  （`remote_source.pool_totals` 的 `place(me, …)`：只有账号那一支会落到「池为空」，出口池的钱带 `route:` 键、不会进来），
+ *  这份钱就是本人账号的。0.74.0起显示成本人一个池，额度取本机账单的周上限；对端认不出的仍记「未归属」。只改显示，
+ *  后端的归池、余额预测与派线控速读的数都不变。 */
+export function ownPool(envs: EnvBoard, b: BillingView): { own: PoolSum | null; local: number; rest: number } {
+  const u = b.unattributed;
+  const total = u?.cost_usd ?? 0;
+  const self = envs.cells.find((c) => c.self)?.env ?? envs.me;
+  const local = Math.max(0, Math.min(total, (self && u?.envs?.[self]) || 0));
+  const acct = b.pools?.account && !b.pools.account.registered_only ? b.pools.account : null;
+  if (!(local > 0)) return { own: acct, local: 0, rest: total };
+  const base: PoolSum = acct ?? { cost_usd: 0, budget_usd: envs.week.budget_source === "fallback" ? null : envs.week.budget_usd ?? null,
+    pct: null, envs: {}, order: 0, scope: "account", status: "active", cost_known: true, label: b.pools?.account?.label };
+  const cost = base.cost_usd + local;
+  const budget = base.budget_usd ?? null;
+  // 合进来的那份没有后端的速率与预测：用完照判（registeredPoolState先看金额），没用完沿用后端对账号池的预测，没有就不写
+  return { own: { ...base, cost_usd: cost, envs: { ...base.envs, [self]: (base.envs?.[self] ?? 0) + local },
+    pct: budget ? Math.round(1000 * cost / budget) / 10 : null, registered_only: false, forecast: acct ? base.forecast : undefined },
+    local, rest: Math.max(0, total - local) };
+}
+
+/** 金额取整、千分位：顶栏读数只到美元，精确到分的数在悬停里。 */
+function usd0(n: number): string {
+  return "$" + Math.round(n).toLocaleString("en-US");
+}
+
+/** 第一行那条风险的短写：用完、失联、要在重置前用完、读数不全；其余状态不上第一行。 */
+function costRiskText(name: string, s: CostState, v: PoolSum): string {
+  if (s.key === "runsOut" && v.exhaust_at != null) return t("cost.h.runsOut", { name, at: costTime(v.exhaust_at) });
+  if (s.key === "used") return t("cost.h.used", { name });
+  if (s.key === "offline") return t("cost.h.state", { name, state: lang() === "en" ? s.text.charAt(0).toLowerCase() + s.text.slice(1) : s.text });
+  if (s.key === "costUnknown") return t("cost.h.incomplete", { name });
+  return "";
+}
+
+/** 登记表计费视图（0.74.0重做）：只回答「每个账号这周花了多少」。第一行本周合计 · 重置时刻 · 最要紧的一条风险；
+ *  下面每个付钱的账号一个环形小签，只写账号名与「花费/额度」，环的颜色走状态（用完红、快用完与失联黄）。
+ *  余额、今日、预测、出口环境进每个小签的悬停；账号块不写容器与会话（谁在用、近1小时会话数都不写），容器负载在「各环境」块。
+ *  合计只是花费相加：各池额度互不相通，不写合计额度、不画合计条。状态与动作表见 DESIGN.md §计费视图。 */
+export function renderRegisteredBilling(envs: EnvBoard, meta = ""): string {
+  const b = envs.week.billing!;
+  if (b.registry_error) return `<section class="cost-b cost-error" role="status"><span>${esc(t("cost.configError"))}${lang() === "zh" ? "：" : ": "}${esc(b.registry_error)}</span>${meta}</section>`;
+  const now = b.at ?? Date.now() / 1000, week = b.week_start ?? now;
+  const { own, local, rest } = ownPool(envs, b);
+  const self = envs.cells.find((c) => c.self)?.env ?? envs.me;
+  const pools: [string, PoolSum][] = Object.entries(b.pools || {}).filter(([p]) => p !== "account" || !own);
+  if (own) pools.push(["account", own]);
+  const items = pools.sort(([, a], [, c]) => (a.order ?? 999) - (c.order ?? 999))
+    .filter(([, v]) => !(v.status === "retired" && (v.retired_at ?? v.until) != null && (v.retired_at ?? v.until)! < week))
+    .map(([p, v]) => ({ p, v, name: registeredPoolName(p, v), s: registeredPoolState(p, v, envs, now), low: registeredPoolLowerBound(p, v, envs) }));
+  const nl = "\n";
+  const sum = items.reduce((a, x) => a + (x.v.cost_known === false ? 0 : x.v.cost_usd), 0) + rest;
+  const partial = items.some((x) => x.v.cost_known === false || x.low) || !!b.missing?.length;
+  // 最要紧的一条：失联 > 要在重置前用完（最早的在前） > 已用完 > 读数不全
+  const rank = ["offline", "runsOut", "used", "costUnknown"];
+  const risk = items.filter((x) => rank.includes(x.s.key))
+    .sort((a, c) => rank.indexOf(a.s.key) - rank.indexOf(c.s.key) || (a.v.exhaust_at ?? 0) - (c.v.exhaust_at ?? 0))[0];
+  const riskText = risk ? costRiskText(risk.name, risk.s, risk.v) : "";
+  const runway = b.runway?.basis === "rate" && b.runway.exhaust_at != null
+    ? t(b.runway.exhaust_at < week + 7 * 86400 ? "cost.runway" : "cost.runwayEnough", { at: costTime(b.runway.exhaust_at) }) : "";
+  const headTip = [t("cost.totalTip", { amount: `${partial ? "≥" : ""}$${sum.toFixed(2)}` }),
+    ...items.map((x) => `  ${x.name} ${x.v.cost_known === false ? "—" : "$" + x.v.cost_usd.toFixed(2)}`),
+    ...(rest > 0 ? [`  ${t("billing.unattributed")} $${rest.toFixed(2)}`] : []),
+    runway, t("cost.reset"), partial ? t("cost.partialTip") : ""].filter(Boolean).join(nl);
+  const head = `<div class="cost-head"><span class="cost-line" title="${esc(headTip)}" role="status">`
+    + `<b class="cost-total">${esc(t("cost.total", { amount: (partial ? "≥" : "") + usd0(sum) }))}</b>`
+    + `<span class="cost-reset">${esc(" · " + t("cost.resetShort"))}</span>`
+    + (riskText ? `<span class="cost-risk ${risk!.s.tone}">${esc(" · " + riskText)}</span>` : "")
+    + `</span>${meta}</div>`;
+  const chips = items.map((x) => {
+    const v = x.v;
+    const amount = v.cost_known === false ? "—" : (x.low ? "≥" : "") + usd0(v.cost_usd);
+    const cap = v.budget_usd == null ? "?" : compactBudget(v.budget_usd);
+    const pct = v.cost_known === false ? null : v.pct ?? (v.budget_usd ? 100 * v.cost_usd / v.budget_usd : null);
+    const tip = [x.name + (x.p === "account" ? "" : ` · ${x.p}`),
+      v.cost_known === false ? x.s.balance
+        : `$${v.cost_usd.toFixed(2)} / ${v.budget_usd == null ? "—" : "$" + v.budget_usd.toFixed(0)}${pct == null ? "" : ` (${Math.round(pct)}%)`} · ${x.s.balance}`,
+      x.s.conclusion !== x.s.balance ? x.s.conclusion : "",
+      v.day_usd == null ? "" : t("cost.today", { n: v.day_usd.toFixed(2) }),
+      v.exit_env ? `${t("billing.exitEnv")}: ${v.exit_env}` : "",
+      x.p === "account" && local > 0 ? t("cost.ownLocalTip", { n: local.toFixed(2) }) : "",
+      x.p === "account" && b.unregistered?.cost_usd ? `${t("billing.unregisteredIn")} $${b.unregistered.cost_usd.toFixed(2)}` : "",
+      x.s.key === "offline" ? t("cost.asOfOffline") : "", ...(v.cost_known === false ? b.why || [] : [])].filter(Boolean).join(nl);
+    const ring = `<span class="cost-ring" aria-hidden="true" style="--p:${Math.max(0, Math.min(100, pct ?? 0)).toFixed(1)}%"></span>`;
+    return `<span class="cost-chip ${x.s.tone}${v.registered_only ? " connecting" : ""}" role="img" title="${esc(tip)}" aria-label="${esc(`${x.name} ${amount} / ${cap}`)}">`
+      + `${ring}<b>${esc(x.name)}</b><span class="cost-amt">${esc(amount)}<span class="cost-cap">/${esc(cap)}</span></span></span>`;
+  });
+  if (rest > 0) {
+    const u = b.unattributed!;
+    const tip = [t("billing.unattributed"), ...(u.why || []),
+      ...Object.entries(u.envs || {}).filter(([e]) => !(local > 0 && e === self)).map(([e, usd]) => `${e || "?"} $${usd.toFixed(2)}`)].join(nl);
+    chips.push(`<span class="cost-chip muted cost-unattr" role="img" title="${esc(tip)}" aria-label="${esc(`${t("billing.unattributed")} ${usd0(rest)}`)}">`
+      + `<b>${esc(t("billing.unattributed"))}</b><span class="cost-amt">${esc(usd0(rest))}</span></span>`);
+  }
+  if (b.missing?.length) {
+    chips.push(`<span class="cost-chip muted cost-unattr" role="img" title="${esc(b.missing.map((m) => `${m.env}: ${m.why}${m.ts == null ? "" : " · " + fmtStamp(m.ts)}`).join(nl))}">`
+      + `<b>${esc(t("billing.unknown"))}</b><span class="cost-amt">${esc(t("cost.missingEnvs", { n: b.missing.length }))}</span></span>`);
+  }
+  return `<section class="cost-b">${head}<div class="cost-chips">${chips.join("")}</div></section>`;
+}
+
+/** 右上角那一格：Ona环境到期 + 版本号（0.11.18起挂在顶栏第一行右端，0.74.0起登记表计费视图挂在账号块第一行右端）。 */
+function topMeta(meta?: TopMeta): string {
+  const items = [
+    meta?.life ? `<span class="life-exp">${meta.life}</span>` : "",
+    meta?.version ? `<span class="version" title="${esc(t("version.tip", { v: meta.version }))}">v${esc(meta.version)}</span>` : "",
+  ].filter(Boolean);
+  return items.length ? `<span class="bars-meta">${items.join("")}</span>` : "";
+}
+
 export function renderTopBar(usage: Usage | null, wsl: Wsl | null, wiring?: PermWiring | null, meta?: TopMeta, engineUsage?: EngineWeekUsage): string {
   const blocks: string[] = [];
   // 各环境合计：`week_pace` 把对端加进去了（有 `peer_cost_usd`）时，主数值与条换成合计；
   // 单行 `cost_usd` 照旧不跨机。没配白名单时 envs 为 null，这里什么都不动。
   const envs = meta?.envs || null;
+  const registryBilling = envs?.week.billing;
+  const registryMode = !!registryBilling && (registryBilling.registry_error != null || !registryBilling.error && !!registryBilling.runway);
   const localWeekCost = usage?.week_cost_usd;
   const wk = envs?.week;
   if (usage && wk && typeof wk.peer_cost_usd === "number" && typeof wk.week_cost_usd === "number") {
@@ -7187,7 +7487,9 @@ export function renderTopBar(usage: Usage | null, wsl: Wsl | null, wiring?: Perm
   // 远端状态条不进 .bars，任何宽度都各占一整行。
   const rows: string[] = [];
   let barsMulti = false;   // 顶栏画了两根池条：包装类多一个 bars-multi，一行布局里右上角让位更早（见样式表）
-  if (usage && usage.week_cost_usd != null) {
+  // 登记表计费视图（0.74.0）：账号预算池一块，右上角的到期与版本号挂在它第一行的右端
+  if (registryMode) rows.push(renderRegisteredBilling(envs!, topMeta(meta)));
+  if (!registryMode && usage && usage.week_cost_usd != null) {
     // 没有预算：没有账单插件、也没设 cutletBro.budgetUsd 时 budget_usd / week_pct 为 null。
     // 只显示花费（估算照旧斜体），不画条、不写分母与占比，悬停里那一行也只写花费。0.35.0 之前这时整行不画。
     const fallback = usage.budget_source === "fallback";
@@ -7364,7 +7666,7 @@ export function renderTopBar(usage: Usage | null, wsl: Wsl | null, wiring?: Perm
   }
   // 后端拿不到整体资源时给的是 `{}` 不是 null（`wsl_stats()` 的约定），只判真值会画出「ram undefined%」
   // （0.38 的 macOS 实测），所以以 mem_pct 在不在为准。
-  if (wsl && wsl.mem_pct !== undefined) {
+  if (!registryMode && wsl && wsl.mem_pct !== undefined) {
     // cpu / ram / disk 合成一行（0.11.6），每项「标签 + 小条 + 百分比」。百分比一直显示 ——
     // 只看条的长度读不出准确值，只靠颜色区分正常和告警也不行；「已用 · 可用」挪进这一项的提示。
     // 口径不变：CPU 全机 %（同任务管理器 / 每会话口径），RAM 与磁盘都是动态分母（已用 / 天花板）。
@@ -7391,18 +7693,15 @@ export function renderTopBar(usage: Usage | null, wsl: Wsl | null, wiring?: Perm
   // 没有预算行（usage 为 null 或没配预算）才退而挂资源行，条会短一截；两行都没有就自成一行。
   // 宽面板拍成一行时由 CSS 的 order 排到整行最右；宽度不够时逐项藏，见样式表「右上角那一格的让位」。
   // 摘要行只留会话计数和按钮。
-  const metaItems = [
-    meta?.life ? `<span class="life-exp">${meta.life}</span>` : "",
-    meta?.version ? `<span class="version" title="${esc(t("version.tip", { v: meta.version }))}">v${esc(meta.version)}</span>` : "",
-  ].filter(Boolean);
-  if (metaItems.length) {
-    const metaHtml = `<span class="bars-meta">${metaItems.join("")}</span>`;
+  const metaHtml = registryMode ? "" : topMeta(meta);
+  if (metaHtml) {
     if (rows.length) rows[0] = rows[0].replace(/<\/div>$/, `${metaHtml}</div>`);
     else rows.push(`<div class="bar">${metaHtml}</div>`);
   }
-  if (rows.length) blocks.push(`<div class="bars${barsMulti ? " bars-multi" : ""}${billingView(envs) ? " bars-billing" : ""}">${rows.join("")}</div>`);
+  if (rows.length) blocks.push(`<div class="bars${barsMulti ? " bars-multi" : ""}${registryMode ? " bars-registry" : ""}${billingView(envs) ? " bars-billing" : ""}">${rows.join("")}</div>`);
+  // 登记表计费视图下「各环境」块只讲容器负载（0.74.0）：每台一行线槽、在跑条数、CPU与内存，不写计费池与金额（钱在上面的账号块）
   const er = renderEnvRow(envs, envTz(), Date.now() / 1000, envs ? { week_cost_usd: localWeekCost ?? null,
-    estimated: !!usage?.estimated, models: usage?.est_cost_by_model } : undefined);
+    estimated: !!usage?.estimated, models: usage?.est_cost_by_model } : undefined, registryMode ? { wsl } : undefined);
   if (er) blocks.push(er);
   // 远端多环境的状态条。**方案 M1③ / M5① / M8 三处都要求「顶栏出标记」，原来一处都没做**
   // —— 只往输出通道记了日志，而那正是要防的那个形状：「不报错、只显示空」。
@@ -8860,6 +9159,35 @@ export function renderShell(): string {
      取宽、再被条的 40px 基准挤掉金额，960px 下金额也被截成「US $8…」（0.65.0 实测）。条的 shrink 写 100000（弹性收缩按基准乘 shrink 比例分摊，写小了金额也会被分走几个像素）：
      不够宽时先让条缩到 14px，再轮到金额省略。项间距 3px。 */
   .bill-short { display: none; }
+
+  /* 登记表计费视图（0.74.0，版式见 docs/DESIGN.md §计费视图）：账号块第一行合计 · 重置 · 风险，右端挂到期与版本号；
+     下面每个付钱的账号一个环形小签（环 + 名字 + 花费/额度），放不下就折行。整块一个字号，主次靠颜色与字重 */
+  .bars.bars-registry { flex-direction: column; align-items: stretch; }
+  .cost-b { width: 100%; min-width: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  .cost-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .cost-line { flex: 1 1 auto; min-width: 0; color: var(--vscode-descriptionForeground); }
+  .cost-total { color: var(--vscode-foreground); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .cost-head .bars-meta { position: static; flex: 0 0 auto; margin-left: auto; }
+  .cost-risk.danger, .cost-chip.danger .cost-amt { color: var(--vscode-errorForeground); }
+  .cost-risk.warn, .cost-chip.warn .cost-amt { color: var(--vscode-editorWarning-foreground, #cca700); }
+  .cost-b .danger { --ring: var(--vscode-errorForeground); }
+  .cost-b .warn { --ring: var(--vscode-editorWarning-foreground, #cca700); }
+  .cost-b .ok { --ring: var(--vscode-terminal-ansiGreen); }
+  .cost-b .muted { --ring: var(--vscode-descriptionForeground); }
+  .cost-chips { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+  .cost-chip { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .cost-chip { max-width: 100%; }
+  .cost-chip b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* 名字过长才截，金额不截 */
+  .cost-chip.muted, .cost-chip.muted b { color: var(--vscode-descriptionForeground); font-weight: 400; }
+  .cost-cap { color: var(--vscode-descriptionForeground); }
+  .cost-ring { width: 14px; height: 14px; flex: none; border-radius: 50%;
+               background: conic-gradient(var(--ring) var(--p), var(--vscode-panel-border) 0); mask: radial-gradient(circle, transparent 3.5px, #000 4px); }
+  .cost-chip.connecting .cost-ring { background: none; box-shadow: inset 0 0 0 1px var(--vscode-descriptionForeground); }
+  .cost-error { display: flex; gap: 8px; color: var(--vscode-errorForeground); overflow-wrap: anywhere; }
+  /* 容器负载视图（0.74.0）：列是 状态点 · 名字 · 线槽 · 在跑条数 · CPU/内存（本机多一格磁盘） · 到期，不写计费池与金额 */
+  .env-grid.env-load-grid { grid-template-columns: 6px max-content max-content max-content max-content minmax(0, 1fr); }
+  .env-cnt .n-c { font-weight: 400; color: var(--vscode-charts-blue, #57a3f8); }
+  .env-cnt .n-x { font-weight: 400; color: var(--vscode-charts-purple, #ad80d7); }
   .billing-note { flex: 0 0 auto; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: var(--fs-ui); }
   .env-colhead { color: var(--vscode-descriptionForeground); font-size: var(--fs-ui); width: 0; min-width: 100%; white-space: nowrap; }
   .env-colhead-rest { grid-column: 4 / -1; }
@@ -9306,6 +9634,12 @@ export function renderShell(): string {
     .env-slots { display: none; }
     .env-ts { grid-column: span 1; }
   }
+  /* 容器负载视图（0.74.0）的窄面板让位，排在上面「各环境」块的让位之后。侧栏（≤560px）负载不让位、只收掉小条留数字：看负载是这一块存在的理由；≤300px线槽让位后少一列 */
+  @media (max-width: 560px) { .env-load-grid .env-load { display: inline-flex; gap: 6px; } .env-load-grid .env-meter { display: none; } }
+  @media (max-width: 300px) { .env-grid.env-load-grid { grid-template-columns: 6px max-content max-content max-content minmax(0, 1fr); } }
+  /* 再窄：磁盘只在黄、红档留着（它的读数在行悬停里），≤340px收掉CPU、内存的标签只留百分比 */
+  @media (max-width: 420px) { .env-load-grid .env-disk.t-ok { display: none; } }
+  @media (max-width: 340px) { .env-load-grid .env-mini .bar-label { display: none; } }
   @media (max-width: 380px), (min-width: 561px) and (max-width: 639px) {
     .bars-meta .version { display: none; }
     .bars-meta:not(:has(> .life-exp)) { display: none; }
@@ -10004,6 +10338,16 @@ export function renderShell(): string {
     // 「待看N」与它展开的那一段：开合与两个小段（更早、已结束的线）的开合记在 state；
     // 点了「看过了」「不用看」的行在宿主回 delivDone 之前灰掉、点不了（标记请求在途），不记 state
     let lastDelivChip, lastDeliv;
+    let billingOpen = !!(vscode.getState() || {}).billingOpen;
+    function applyBilling() {
+      const button = document.querySelector('[data-act="billingDetails"]');
+      const details = document.getElementById("cost-details");
+      if (button && details) {
+        button.setAttribute("aria-expanded", String(billingOpen));
+        button.textContent = button.getAttribute(billingOpen ? "data-open" : "data-closed");
+        details.hidden = !billingOpen;
+      }
+    }
     let delivOpen = !!(vscode.getState() || {}).delivOpen;
     const dvSub = new Set((vscode.getState() || {}).dvSub || []);
     const dvFiles = new Set((vscode.getState() || {}).dvFiles || []);   // 展开了文件列表的行（按行的最新交付ID）
@@ -10495,6 +10839,13 @@ export function renderShell(): string {
         // 顶栏的「一键修复」不在任何 tr 里，**必须在这儿早退**：底下的通用分支靠
         // closest("tr[data-link]") 解 sid，解不出来 handleMessage 静默 return ——
         // 紧挨着的 collab 那两条出口就是这么点了完全没反应的，别再踩一次。
+        if (a === "billingDetails") {
+          billingOpen = !billingOpen;
+          vscode.setState({ ...(vscode.getState() || {}), billingOpen });
+          applyBilling();
+          requestAnimationFrame(setHeadH);
+          return;
+        }
         if (a === "fix-perm-hook") { vscode.postMessage({ action: "fixPermHook" }); return; }
         // collab 有三个发射点：标题旁的 ▸N 角标（展开/收起）、展开块里的
         // 「还有 N 个」和「在协作树里打开」（跳标签）。**三者统一在这里解 sid**。
@@ -10769,7 +11120,10 @@ export function renderShell(): string {
       if (!m || m.type !== "data") return;
       document.body.classList.toggle("scheme-traffic", m.scheme === "trafficLight");
       const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+      const billingFocus = document.activeElement?.getAttribute("data-act") === "billingDetails";
       set("topbar", m.topbar);
+      applyBilling();
+      if (billingFocus) document.querySelector('[data-act="billingDetails"]')?.focus();
       set("deskbar", m.desk || "");
       set("summary", m.summary);
       // 「待接手N」（0.46.0）是个按钮：内容没变就不换，换了会冲掉它身上的键盘焦点和正在显示的悬停提示

@@ -30,7 +30,7 @@ test("有总台：状态、运行数、待决数与首个人接手标题，中�
 test("有总台但本帧没有行、运行数未知：写不在与破折号；零仍写0", () => {
   ctl.config.locale = "zh";
   assert.equal(ext.summarize([], digest, null), "总台 不在 · 在跑— · 待你决定2");
-  assert.equal(ext.summarize([], { ...digest, patrol: { waiting: false } }, 0), "总台 不在 · 在跑0 · 待你决定7");
+  assert.equal(ext.summarize([], { ...digest, patrol: { waiting: false } }, 0), "总台 不在 · 在跑0 · 待你决定2");
 });
 
 

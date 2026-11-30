@@ -1,6 +1,6 @@
 {
   "ext.displayName": "Cutlet Bro",
-  "ext.description": "Multi-session dashboard for Claude Code — like a cook tending a whole row of cutlets at once, it keeps an eye on all your Claude sessions. See at a glance which session needs you, plus per-session memory/CPU, branch, and activity. Wraps session_board.py, zero tokens.",
+  "ext.description": "A board for running several Claude Code sessions at once: see which session is running, waiting for you, finished or stuck, and switch to it in one click. Reads local files only and uses no tokens.",
   "cmd.open": "Cutlet Bro: Open board",
   "cmd.refresh": "Cutlet Bro: Refresh now",
   "view.title": "Cutlet Bro",

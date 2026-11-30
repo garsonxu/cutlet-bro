@@ -284,3 +284,16 @@ def _no_real_local_health(tmp_path, monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(olh, "CONFIG_DIR", tmp_path / "_fake_home" / "config")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_line_index(tmp_path, monkeypatch):
+    """正式简报的派生索引只写临时目录，含所有mark=True简报用例。"""
+    monkeypatch.setenv("CUTLET_LINE_INDEX", str(tmp_path / "_fake_home" / "deliveries-line-index.json"))
+
+
+@pytest.fixture(autouse=True)
+def _reset_decided_rows_cache():
+    """每个用例从空代定账记忆开始。"""
+    import orch_store
+    orch_store.decided_rows_cache_reset()

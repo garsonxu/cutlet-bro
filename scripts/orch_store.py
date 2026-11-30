@@ -159,10 +159,30 @@ def decided_record_check(doc) -> str:
 
 
 
+_decided_rows_cache: dict = {}
+
+
+def decided_rows_cache_reset() -> None:
+    """清空进程内代定账记忆，供测试隔离使用。"""
+    _decided_rows_cache.clear()
+
+
 def decided_rows(path, *, strict: bool = False) -> list:
-    """读代定账；只读时坏行略过，写入前strict校验失败就拒绝追加。"""
+    """读代定账；坏行略过，strict逐次读盘，校验失败就拒绝追加。
+
+    普通读取每次stat，按绝对路径与文件版本复用解析结果，每个路径只留最新一份。
+    返回列表可独立增删；其中的行字典及嵌套内容只读，调用方不得修改。
+    """
+    cache_path = os.path.abspath(path) if not strict else None
     out = []
     try:
+        stat = os.stat(path)
+        stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if not strict:
+            cached = _decided_rows_cache.get(cache_path)
+            if cached is not None and cached[0] == stamp:
+                return list(cached[1])
+            _decided_rows_cache.pop(cache_path, None)
         with open(path, encoding="utf-8") as fh:
             for ln in fh:
                 try:
@@ -175,11 +195,16 @@ def decided_rows(path, *, strict: bool = False) -> list:
                     if strict:
                         raise
     except FileNotFoundError:
-        pass
+        if not strict:
+            _decided_rows_cache.pop(cache_path, None)
+        return []
     except (OSError, UnicodeError):
         if strict:
             raise
+        _decided_rows_cache.pop(cache_path, None)
         return []
+    if not strict:
+        _decided_rows_cache[cache_path] = (stamp, tuple(out))
     return out
 
 

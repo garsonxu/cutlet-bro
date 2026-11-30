@@ -856,6 +856,11 @@ ORCH_BRIEF_TZ = "Asia/Shanghai"
 PENDING_REQUIRED = ("背景", "为什么要你定", "推荐", "怎么回")
 PENDING_META_KEYS = ("id", "sids", "pr", "group", "since", "class", "impact", "gate", "who", "due", "snooze", "wait", "recheck")
 PENDING_BRIEF_REQUIRED = ("一句话", "口令")
+
+
+def brief_waiting(item: dict, now: float) -> bool:
+    """等待卡：带wait、复查日未到。简报（orch_patrol）与看板段头的件数共用这一个判法，复查日前两边都不算进待决件数。"""
+    return bool(item.get("wait") and (not item.get("recheck") or now < item["recheck"]))
 # 要他本人动手的件（考试、登录、转发、签字、报名）：写了「动手」就必须同写全称、直达链接与一句「这是什么」，
 # 按他第一次听说来写；简报里这一行不计入字数闸（`orch_patrol.brief_body_chars`）。
 PENDING_ACTION_KEY = "动手"
@@ -863,7 +868,10 @@ PENDING_ACTION_REQUIRED = ("全称", "链接", "这是什么")
 PENDING_ACTION_LINK_RE = re.compile(r"^https?://[^\s\u3000-\u303f\uff00-\uffef]+$")   # 尾部带中文标点的不算直达链接
 PENDING_ACTION_LIMITS = {"动手": 10, "全称": 40, "这是什么": 60, "链接": 200}   # 该行不计字数闸，靠各项上限保持短
 PENDING_BRIEF_STRICT = False
-PENDING_GATES = ("redline", "solo", "direction", "identity", "person")
+PENDING_GATES = ("redline", "solo", "direction", "identity", "person", "compliance")
+# 简报表头下的总数行按gate数「要你本人」的四类（：只有登录与本人动手、合规流程与定级、§3红线、具体同事的去留
+# 留给他本人，其余由总台代定、办掉或撤卡）；元组顺序即展示顺序。direction、identity与没写gate的不算本人件。
+PENDING_GATE_TALLY = (("solo", "登录"), ("compliance", "合规"), ("redline", "红线"), ("person", "同事"))
 BRIEF_BODY_MAX = 900
 BRIEF_SHOWN_MAX = 7
 BRIEF_AGING_SLOTS = 2
@@ -871,10 +879,11 @@ BRIEF_DRAFT_MAX = 2
 BRIEF_BACKLOG_WARN = 14
 BRIEF_PENDING_WARN = 8
 BRIEF_FACT_MAX = 45
+BRIEF_TALLY_FACT_MAX = 30   # 总数行下逐条列本人件的一句话上限；这几行不计入字数闸
 BRIEF_RECOMMEND_MAX = 30
 BRIEF_REPLY_MAX = 24
 BRIEF_DECIDED_MAX = 100
-BRIEF_DELIVERY_MAX = 80
+BRIEF_DELIVERY_MAX = 36   # 待看清单每项目录名的上限；整节保留总数、至多7行与余数
 BRIEF_ANOMALY_MAX = 60
 BRIEF_ANOMALY_LINES = 2
 BRIEF_PROMOTE_AFTER = 3
@@ -1196,14 +1205,15 @@ def orch_pending(root: str) -> "dict | None":
 
 def _pending_as_asks(pd: dict) -> list:
     """待决文件的件 → 拍板清单的件（键同 `orch_asks_check` 的输出，另多 line、since、why、reply）。"""
-    out = []
+    out, now = [], time.time()
     for it in pd["items"]:
         f = it["fields"]
         rec = next((v for k, v in f.items() if "推荐" in k), "")
         opts = f.get("选项", "")
         a = {"id": it["id"] or f"line{it['line']}", "title": it["title"], "ask": f.get("背景", ""),
              "options": [opts] if opts else [], "recommend": rec, "sids": it["sids"], "pr": it["pr"],
-             "line": it["line"], "since": it["since"], "why": f.get("为什么要你定", ""), "reply": f.get("怎么回", "")}
+             "line": it["line"], "since": it["since"], "why": f.get("为什么要你定", ""), "reply": f.get("怎么回", ""),
+             "waiting": brief_waiting(it, now)}
         if it["group"]:
             a["group"] = it["group"]
         out.append(a)
@@ -1273,7 +1283,7 @@ def _digest_groups(lines: list, by: dict, asks, root: str) -> list:
     out = []
     for gm in metas:
         mine = [x for x in lines if x["group"] == gm["slug"]]
-        n_asks = sum(a.get("group") == gm["slug"] for a in asks["asks"]) if asks else 0
+        n_asks = sum(a.get("group") == gm["slug"] and not a.get("waiting") for a in asks["asks"]) if asks else 0
         out.append({"slug": gm["slug"], "name": gm["name"], "status": gm["status"],
                     "lines": len(mine),
                     "asks": n_asks,
@@ -1793,7 +1803,7 @@ def orch_digest(rows: list, work: dict, tabs: "set | None" = None, signals: bool
     if asks is None:
         decide, n_asks = sum(not is_covered(x) for x in decide_lines + decide_strays), None
     else:
-        n_asks = len(asks["asks"])
+        n_asks = sum(not a.get("waiting") for a in asks["asks"])   # 等待卡复查日前不算，同简报抬头（brief_waiting）
         decide = n_asks + sum(not x["asked"] for x in decide_lines) + sum(not x["asked"] for x in decide_strays)
     timers = orch_timers(work.get("root") or "")
     groups = _digest_groups(lines, by, asks, work.get("root") or "")
@@ -1808,7 +1818,7 @@ def orch_digest(rows: list, work: dict, tabs: "set | None" = None, signals: bool
     if signals and not read_only:
         orch_decide_cache(out["orch"], orch_decide_sids(out), orch_decide_members(out))
     # 待决文件：另出 pending（文件里的件数）与 fresh（新冒出来、编排会话还没看过的等拍板），
-    # counts.decide 不改。扩展按 patrol.waiting 选：编排会话的等待挂着时小签显示 pending，不在时照旧显示 decide。
+    # counts.decide 不改。扩展小签恒显 pending，fresh 另显为+N，与简报的待决件数同口径。
     # 没有待决文件时不加这几个键，摘要与改前一字不差
     if asks is not None and asks.get("pending"):
         pd = orch_pending(work.get("root") or "") or {}
@@ -3356,7 +3366,11 @@ def _selftest_cost_scope() -> list:
             # 有账单来源的机器上,不许读回估算缓存(基线口径那份此刻仍新鲜,且它是
             # 没有账单来源时造出来的 → est_reason=no-provider),
             # 且账单来源取数失败时应复用【过期的实报】而不是掉进估算。
-            os.utime(sm._USAGE_CACHE, (time.time() - 9999, time.time() - 9999))
+            # 过期但仍在本账单周里：上一周落盘的实报按设计不复用（`sm._bill_cache_current`），周一刚过周界时
+            # now−9999 会落进上一周、这条自测就变红，所以取「过期」与「本周起点」中较晚的一个
+            # （残留：周界后最初 `_USAGE_TTL` 秒内两条凑不齐，这份缓存走新鲜支，下面的 `stale` 断言可能红，每周约2分钟）
+            _old = max(time.time() - 9999, max(sm.week_window()[0], sm.registry_week_start(time.time())))
+            os.utime(sm._USAGE_CACHE, (_old, _old))
             prov.present = True                         # 有账单来源但取数必失败
             stale = snap("有账单来源 + 只剩过期实报", False)
             if (stale or {}).get("estimated"):
